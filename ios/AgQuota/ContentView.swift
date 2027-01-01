@@ -42,12 +42,20 @@ struct ContentView: View {
     @FocusState private var isSearchFocused: Bool
     @State private var sortMode: AccountSortMode = .custom
     @State private var filterMode: AccountFilterMode = .all
-    @State private var selectedGroupFilter: String = "" // "" = all, "__UNGROUPED__" = ungrouped, else groupName
+    @State private var selectedGroupFilter: String = ""
     @State private var groupByFamily = true
     @State private var collapsedGroups: Set<String> = []
     @State private var draggingAccountID: String?
 
     private static let ungroupedKey = "__UNGROUPED__"
+
+    private var isRegularWidth: Bool {
+        horizontalSizeClass == .regular
+    }
+
+    private var horizontalPadding: CGFloat {
+        isRegularWidth ? 24 : 16
+    }
 
     private var hasAnyGroup: Bool {
         !store.existingGroupNames.isEmpty
@@ -165,10 +173,6 @@ struct ContentView: View {
         return 0
     }
 
-    private var useTwoColumns: Bool {
-        horizontalSizeClass == .regular && filteredAccounts.count > 1
-    }
-
     var body: some View {
         ZStack {
             Color(uiColor: .systemGroupedBackground)
@@ -178,18 +182,49 @@ struct ContentView: View {
                 }
 
             ScrollView {
-                VStack(spacing: 16) {
-                    panelCard
+                VStack(alignment: .leading, spacing: 16) {
+                    if !store.hasClientSecret {
+                        missingSecretBanner
+                    }
+
+                    if store.accounts.count >= 2 || hasAnyGroup {
+                        controlsBar
+                    }
+
+                    if store.accounts.isEmpty {
+                        emptyState
+                    } else if filteredAccounts.isEmpty {
+                        Text("没有符合筛选条件的账号。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 36)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    } else if isShowingGroupedSections {
+                        VStack(alignment: .leading, spacing: 20) {
+                            ForEach(groupedSections) { section in
+                                groupSectionView(section)
+                            }
+                        }
+                    } else {
+                        accountsCollection(filteredAccounts, showGroupBadge: true)
+                    }
+
+                    bottomFooter
                 }
-                .frame(maxWidth: useTwoColumns ? 1080 : 680)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 20)
+                .padding(.horizontal, horizontalPadding)
+                .padding(.top, 14)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 1320)
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 await store.refreshAll()
             }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            stickyHeaderBar
         }
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -240,74 +275,121 @@ struct ContentView: View {
         }
     }
 
-    private var panelCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            headerRow
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if isSearchFocused { isSearchFocused = false }
-                }
+    // MARK: - Native Frosted Sticky Top Bar
 
-            HStack {
-                Text("Antigravity 订阅 · 剩余额度")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if reauthCount > 0 {
-                    Text("\(reauthCount) 个需注意")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.orange)
-                }
-            }
-            .padding(.top, 2)
+    private var stickyHeaderBar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Image("BrandIcon")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 34, height: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .shadow(color: .black.opacity(0.08), radius: 2, x: 0, y: 1)
 
-            if !store.hasClientSecret {
-                HStack(spacing: 8) {
-                    Image(systemName: "key.fill")
-                        .foregroundStyle(.orange)
-                    Text("尚未填写 OAuth client_secret（GOCSPX-...），登录和自动刷新 token 需要先在设置中填入。")
-                        .font(.footnote)
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Button("去设置") { showSettings = true }
-                        .font(.footnote.weight(.semibold))
-                }
-                .padding(12)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-            }
-
-            if store.accounts.count >= 2 || hasAnyGroup {
-                controlsBar
-            }
-
-            if store.accounts.isEmpty {
-                emptyState
-            } else if filteredAccounts.isEmpty {
-                Text("没有符合筛选条件的账号。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 28)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-            } else if isShowingGroupedSections {
-                VStack(spacing: 16) {
-                    ForEach(groupedSections) { section in
-                        groupSectionView(section)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("AgQuota")
+                        .font(.headline.weight(.bold))
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(store.accounts.isEmpty ? Color.gray.opacity(0.5) : Color.green)
+                            .frame(width: 6, height: 6)
+                        Text(statusSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if reauthCount > 0 {
+                            Text("· \(reauthCount) 个需注意")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.orange)
+                        }
                     }
                 }
-            } else {
-                accountsCollection(filteredAccounts, showGroupBadge: true)
+
+                Spacer()
+
+                HStack(spacing: 6) {
+                    Button {
+                        reauthAlias = ""
+                        showAddAccount = true
+                    } label: {
+                        if isRegularWidth {
+                            Label("添加账号", systemImage: "plus")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
+                        } else {
+                            Image(systemName: "plus")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 34, height: 34)
+                                .background(Color.accentColor.opacity(0.12), in: Circle())
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("添加账号")
+
+                    Button {
+                        Task { await store.refreshAll() }
+                    } label: {
+                        if store.isRefreshing {
+                            ProgressView()
+                                .frame(width: 34, height: 34)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .frame(width: 34, height: 34)
+                                .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.85), in: Circle())
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isRefreshing || store.accounts.isEmpty)
+
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 34, height: 34)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.85), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, 10)
+            .frame(maxWidth: 1320)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isSearchFocused { isSearchFocused = false }
             }
 
             Divider()
-                .padding(.top, 4)
-
-            footerRow
+                .opacity(0.55)
         }
-        .padding(18)
-        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 22))
-        .shadow(color: .black.opacity(0.06), radius: 14, x: 0, y: 4)
+        .background(.ultraThinMaterial)
     }
+
+    private var missingSecretBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "key.fill")
+                .foregroundStyle(.orange)
+            Text("尚未填写 OAuth client_secret（GOCSPX-...），登录和自动刷新 token 需要先在设置中填入。")
+                .font(.footnote)
+                .foregroundStyle(.primary)
+            Spacer()
+            Button("去设置") { showSettings = true }
+                .font(.footnote.weight(.semibold))
+        }
+        .padding(14)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    // MARK: - Group Section & Adaptive Grid
 
     @ViewBuilder
     private func groupSectionView(_ section: AccountGroupSection) -> some View {
@@ -324,7 +406,7 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: section.isUngrouped ? "person.crop.circle" : "person.2.fill")
-                        .font(.caption.weight(.semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(section.isUngrouped ? Color.secondary : Color.indigo)
 
                     Text(section.title)
@@ -347,9 +429,9 @@ struct ContentView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 4)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
@@ -361,15 +443,15 @@ struct ContentView: View {
 
     @ViewBuilder
     private func accountsCollection(_ list: [AccountRecord], showGroupBadge: Bool) -> some View {
-        if useTwoColumns && list.count > 1 {
-            let columns = [GridItem(.flexible(), spacing: 12, alignment: .top), GridItem(.flexible(), spacing: 12, alignment: .top)]
-            LazyVGrid(columns: columns, spacing: 12) {
+        if isRegularWidth {
+            let columns = [GridItem(.adaptive(minimum: 350, maximum: 600), spacing: 14, alignment: .top)]
+            LazyVGrid(columns: columns, spacing: 14) {
                 ForEach(list) { account in
                     draggableAccountCard(account, showGroupBadge: showGroupBadge)
                 }
             }
         } else {
-            VStack(spacing: 12) {
+            LazyVStack(spacing: 12) {
                 ForEach(list) { account in
                     draggableAccountCard(account, showGroupBadge: showGroupBadge)
                 }
@@ -377,15 +459,17 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - Search & Filter Controls
+
     private var controlsBar: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             HStack(spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
-                        .font(.caption)
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                     TextField("搜索备注、邮箱、家庭组或套餐...", text: $searchText)
-                        .font(.footnote)
+                        .font(.subheadline)
                         .focused($isSearchFocused)
                         .submitLabel(.search)
                         .onSubmit {
@@ -398,22 +482,22 @@ struct ContentView: View {
                             searchText = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
+                                .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 if isSearchFocused {
                     Button("取消") {
                         searchText = ""
                         isSearchFocused = false
                     }
-                    .font(.footnote.weight(.medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(Color.accentColor)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
@@ -429,8 +513,8 @@ struct ContentView: View {
                             } label: {
                                 Text(mode.rawValue)
                                     .font(.caption.weight(.medium))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
                                     .background(
                                         filterMode == mode ? Color.accentColor.opacity(0.16) : Color(uiColor: .secondarySystemGroupedBackground),
                                         in: Capsule()
@@ -464,8 +548,8 @@ struct ContentView: View {
                 } label: {
                     Label(sortMode.rawValue, systemImage: "arrow.up.arrow.down")
                         .font(.caption.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
                         .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
                         .foregroundStyle(.primary)
                 }
@@ -476,8 +560,8 @@ struct ContentView: View {
                     } label: {
                         Image(systemName: "line.3.horizontal")
                             .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
                             .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
                             .foregroundStyle(.primary)
                     }
@@ -507,8 +591,8 @@ struct ContentView: View {
                     } label: {
                         Label("分区", systemImage: "rectangle.3.group")
                             .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
                             .background(
                                 groupByFamily ? Color.indigo.opacity(0.16) : Color(uiColor: .secondarySystemGroupedBackground),
                                 in: Capsule()
@@ -528,8 +612,8 @@ struct ContentView: View {
         } label: {
             Text(title)
                 .font(.caption2.weight(.medium))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
                 .background(
                     active ? Color.indigo.opacity(0.16) : Color(uiColor: .secondarySystemGroupedBackground),
                     in: Capsule()
@@ -587,56 +671,6 @@ struct ContentView: View {
         )
     }
 
-    private var headerRow: some View {
-        HStack(spacing: 12) {
-            Image("BrandIcon")
-                .resizable()
-                .scaledToFill()
-                .frame(width: 36, height: 36)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .shadow(color: .black.opacity(0.08), radius: 2, x: 0, y: 1)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("AgQuota")
-                    .font(.headline)
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(store.accounts.isEmpty ? Color.gray.opacity(0.5) : Color.green)
-                        .frame(width: 7, height: 7)
-                    Text(statusSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Spacer()
-
-            Button {
-                Task { await store.refreshAll() }
-            } label: {
-                if store.isRefreshing {
-                    ProgressView()
-                        .frame(width: 32, height: 32)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 15, weight: .medium))
-                        .frame(width: 32, height: 32)
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(store.isRefreshing || store.accounts.isEmpty)
-
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 15, weight: .medium))
-                    .frame(width: 32, height: 32)
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
     private var statusSubtitle: String {
         if store.isRefreshing && !store.refreshProgressText.isEmpty {
             return store.refreshProgressText
@@ -645,47 +679,60 @@ struct ContentView: View {
             return "尚未添加账号"
         }
         if hasAnyGroup {
-            return "已添加 \(store.accounts.count) 个账号 · \(store.existingGroupNames.count) 个分组"
+            return "\(store.accounts.count) 个账号 · \(store.existingGroupNames.count) 个分组"
         }
-        return "已添加 \(store.accounts.count) 个账号"
+        return "\(store.accounts.count) 个账号"
     }
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Image(systemName: "person.crop.circle.badge.plus")
-                .font(.system(size: 36))
+                .font(.system(size: 40))
                 .foregroundStyle(.secondary)
             Text("还没有添加反重力账号")
                 .font(.headline)
-            Text("点左下角「+ 添加账号」，通过 Google 登录或粘贴 Token JSON 即可直接查看 Gemini / Claude 剩余额度，支持无限添加与家庭组分组管理。")
+            Text("点右上角「+」通过 Google 登录或粘贴 Token JSON，即可直接查看 Gemini / Claude 剩余额度，支持无限添加与家庭组管理。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 12)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 32)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private var footerRow: some View {
-        HStack {
+                .padding(.horizontal, 16)
             Button {
                 reauthAlias = ""
                 showAddAccount = true
             } label: {
-                Label("添加账号", systemImage: "plus")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color(red: 0.16, green: 0.62, blue: 0.34))
+                Label("添加第一个账号", systemImage: "plus")
+                    .font(.subheadline.weight(.semibold))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderedProminent)
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 44)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var bottomFooter: some View {
+        HStack {
+            if !store.accounts.isEmpty {
+                Button {
+                    reauthAlias = ""
+                    showAddAccount = true
+                } label: {
+                    Label("添加账号", systemImage: "plus.circle.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color(red: 0.16, green: 0.62, blue: 0.34))
+                }
+                .buttonStyle(.plain)
+            }
 
             Spacer()
 
-            Text(canDirectDragReorder ? "长按卡片或点 ≡ 可上下拖动排序" : "下拉页面可刷新全部额度")
+            Text(canDirectDragReorder ? "下拉刷新 · 长按卡片或点 ≡ 排序" : "下拉页面可刷新全部额度")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+        .padding(.horizontal, 4)
+        .padding(.top, 4)
     }
 }
 
@@ -916,7 +963,7 @@ private struct AccountQuotaCard: View {
             HStack(alignment: .top, spacing: 12) {
                 Circle()
                     .fill(Color(red: 0.25, green: 0.56, blue: 0.72))
-                    .frame(width: 44, height: 44)
+                    .frame(width: 42, height: 42)
                     .overlay(
                         Text(account.avatarLetter)
                             .font(.headline.weight(.semibold))
@@ -1057,11 +1104,8 @@ private struct AccountQuotaCard: View {
             }
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 1)
-        )
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: .black.opacity(0.03), radius: 6, x: 0, y: 2)
     }
 }
 
@@ -1069,13 +1113,13 @@ private struct QuotaGroupRow: View {
     let group: QuotaGroup
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 8) {
             Text(group.label)
                 .font(.subheadline.weight(.medium))
-                .frame(width: 62, alignment: .leading)
+                .frame(width: 54, alignment: .leading)
                 .padding(.top, 1)
 
-            let cols = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+            let cols = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
             LazyVGrid(columns: cols, alignment: .leading, spacing: 8) {
                 ForEach(group.windows) { win in
                     QuotaWindowBar(window: win)
@@ -1096,7 +1140,7 @@ private struct QuotaWindowBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Text(window.title)
                     .font(.caption)
                     .foregroundStyle(.secondary)
