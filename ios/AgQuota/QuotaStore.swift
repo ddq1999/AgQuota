@@ -20,10 +20,17 @@ final class QuotaStore: ObservableObject {
             syncWidgetSnapshot()
         }
     }
+    @Published var widgetTheme: WidgetTheme {
+        didSet {
+            UserDefaults.standard.set(widgetTheme.rawValue, forKey: widgetThemeKey)
+            syncWidgetSnapshot()
+        }
+    }
 
     private let accountsMetaKey = "agquota.accounts.meta"
     private let secretKey = "agquota.oauth.clientSecret"
     private let widgetAutoRefreshKey = "agquota.widget.autoRefresh"
+    private let widgetThemeKey = "agquota.widget.theme"
 
     init() {
         if UserDefaults.standard.object(forKey: widgetAutoRefreshKey) == nil {
@@ -31,6 +38,8 @@ final class QuotaStore: ObservableObject {
         } else {
             self.widgetAutoRefresh = UserDefaults.standard.bool(forKey: widgetAutoRefreshKey)
         }
+        let savedTheme = UserDefaults.standard.string(forKey: widgetThemeKey) ?? WidgetTheme.auto.rawValue
+        self.widgetTheme = WidgetTheme(rawValue: savedTheme) ?? .auto
 
         let savedSecret = KeychainStore.readString(account: secretKey) ?? ""
         if !savedSecret.isEmpty {
@@ -98,7 +107,8 @@ final class QuotaStore: ObservableObject {
         WidgetBridge.saveSnapshot(WidgetBundleSnapshot(
             updatedAt: Date(),
             accounts: widgetAccounts,
-            autoRefreshEnabled: widgetAutoRefresh
+            autoRefreshEnabled: widgetAutoRefresh,
+            theme: widgetTheme.rawValue
         ))
         syncWidgetAuthBundle()
         WidgetCenter.shared.reloadAllTimelines()

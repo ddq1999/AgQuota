@@ -39,10 +39,29 @@ struct WidgetAccountSnapshot: Codable, Identifiable {
     let hasError: Bool
 }
 
+enum WidgetTheme: String, Codable, CaseIterable, Identifiable {
+    case auto = "auto"
+    case starry = "starry"
+    case obsidian = "obsidian"
+    case clearGlass = "clearGlass"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return "跟随系统"
+        case .starry: return "深邃星空（配暗色壁纸）"
+        case .obsidian: return "暗夜磨砂（百搭深色）"
+        case .clearGlass: return "通透玻璃"
+        }
+    }
+}
+
 struct WidgetBundleSnapshot: Codable {
     let updatedAt: Date
     let accounts: [WidgetAccountSnapshot]
     var autoRefreshEnabled: Bool?
+    var theme: String?
 }
 
 struct WidgetCredentialRecord: Codable {

@@ -81,7 +81,8 @@ enum WidgetQuotaFetcher {
             let fresh = WidgetBundleSnapshot(
                 updatedAt: Date(),
                 accounts: updatedAccounts,
-                autoRefreshEnabled: auth.autoRefreshEnabled
+                autoRefreshEnabled: auth.autoRefreshEnabled,
+                theme: existing.theme
             )
             WidgetBridge.saveSnapshot(fresh)
             return fresh

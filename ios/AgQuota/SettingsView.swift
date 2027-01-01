@@ -18,11 +18,16 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("小组件外观风格", selection: $store.widgetTheme) {
+                        ForEach(WidgetTheme.allCases) { theme in
+                            Text(theme.label).tag(theme)
+                        }
+                    }
                     Toggle("桌面小组件定时自动刷新", isOn: $store.widgetAutoRefresh)
                 } header: {
                     Text("桌面小组件")
                 } footer: {
-                    Text("开启后，小组件会按系统调度约每 25 分钟在后台自动拉取前 8 个账号的最新额度（凭据仅存在本机共享钥匙串；实际频率受 iOS/iPadOS 省电策略控制）。")
+                    Text("iOS 不允许第三方小组件直接读取壁纸像素；若使用暗色/星空壁纸，推荐选「深邃星空」或「暗夜磨砂」即可与壁纸融为一体，选后立即刷新生效。定时刷新约每 25 分钟在后台拉取前 8 个账号最新额度。")
                 }
 
                 Section {

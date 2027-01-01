@@ -62,6 +62,14 @@ struct AgQuotaWidgetEntryView: View {
         entry.snapshot?.accounts ?? []
     }
 
+    private var theme: WidgetTheme {
+        WidgetTheme(rawValue: entry.snapshot?.theme ?? "") ?? .auto
+    }
+
+    private var forcesDarkText: Bool {
+        theme == .starry || theme == .obsidian
+    }
+
     var body: some View {
         Group {
             if accounts.isEmpty {
@@ -81,7 +89,7 @@ struct AgQuotaWidgetEntryView: View {
                 }
             }
         }
-        .widgetBackgroundCompatible()
+        .applyWidgetTheme(theme, forcesDark: forcesDarkText)
     }
 
     private var emptyView: some View {
@@ -269,12 +277,12 @@ struct AgQuotaWidgetEntryView: View {
         .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
-            Color.primary.opacity(renderingMode == .fullColor ? 0.06 : 0.08),
+            cardBackgroundColor,
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.primary.opacity(0.07), lineWidth: 0.5)
+                .stroke(cardStrokeColor, lineWidth: 0.5)
         )
     }
 
@@ -334,13 +342,27 @@ struct AgQuotaWidgetEntryView: View {
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            Color.primary.opacity(renderingMode == .fullColor ? 0.06 : 0.08),
+            cardBackgroundColor,
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.primary.opacity(0.07), lineWidth: 0.5)
+                .stroke(cardStrokeColor, lineWidth: 0.5)
         )
+    }
+
+    private var cardBackgroundColor: Color {
+        if forcesDarkText {
+            return Color.white.opacity(0.08)
+        }
+        return Color.primary.opacity(renderingMode == .fullColor ? 0.06 : 0.08)
+    }
+
+    private var cardStrokeColor: Color {
+        if forcesDarkText {
+            return Color.white.opacity(0.12)
+        }
+        return Color.primary.opacity(0.07)
     }
 
     private func compactBarRow(window: WidgetQuotaWindow) -> some View {
@@ -391,15 +413,73 @@ struct AgQuotaWidgetEntryView: View {
 
 private extension View {
     @ViewBuilder
-    func widgetBackgroundCompatible() -> some View {
+    func forcedDarkIfNeeded(_ enabled: Bool) -> some View {
+        if enabled {
+            self.environment(\.colorScheme, .dark)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func applyWidgetTheme(_ theme: WidgetTheme, forcesDark: Bool) -> some View {
         if #available(iOSApplicationExtension 17.0, iOS 17.0, *) {
-            self.containerBackground(for: .widget) {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
+            switch theme {
+            case .auto:
+                self.forcedDarkIfNeeded(forcesDark)
+                    .containerBackground(.fill.tertiary, for: .widget)
+            case .starry:
+                self.forcedDarkIfNeeded(forcesDark)
+                    .containerBackground(for: .widget) {
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.09, green: 0.13, blue: 0.24),
+                                Color(red: 0.15, green: 0.21, blue: 0.36)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    }
+            case .obsidian:
+                self.forcedDarkIfNeeded(forcesDark)
+                    .containerBackground(for: .widget) {
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.09, green: 0.10, blue: 0.12),
+                                Color(red: 0.15, green: 0.16, blue: 0.20)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    }
+            case .clearGlass:
+                self.forcedDarkIfNeeded(forcesDark)
+                    .containerBackground(.clear, for: .widget)
             }
         } else {
-            self.padding(12)
-                .background(.ultraThinMaterial)
+            switch theme {
+            case .starry:
+                self.forcedDarkIfNeeded(forcesDark)
+                    .padding(12)
+                    .background(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.09, green: 0.13, blue: 0.24),
+                                Color(red: 0.15, green: 0.21, blue: 0.36)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            case .obsidian:
+                self.forcedDarkIfNeeded(forcesDark)
+                    .padding(12)
+                    .background(Color(red: 0.11, green: 0.12, blue: 0.15))
+            default:
+                self.forcedDarkIfNeeded(forcesDark)
+                    .padding(12)
+                    .background(.ultraThinMaterial)
+            }
         }
     }
 }

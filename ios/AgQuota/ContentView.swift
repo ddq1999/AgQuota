@@ -173,58 +173,67 @@ struct ContentView: View {
         return 0
     }
 
+    private func columnCount(for itemCount: Int, width: CGFloat) -> Int {
+        if width < 700 || itemCount <= 1 { return 1 }
+        if itemCount == 2 || itemCount == 4 { return 2 }
+        return width >= 1080 ? 3 : 2
+    }
+
     var body: some View {
-        ZStack {
-            Color(uiColor: .systemGroupedBackground)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    isSearchFocused = false
-                }
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if !store.hasClientSecret {
-                        missingSecretBanner
+        GeometryReader { geo in
+            let viewportWidth = geo.size.width
+            ZStack {
+                Color(uiColor: .systemGroupedBackground)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        isSearchFocused = false
                     }
 
-                    if store.accounts.count >= 2 || hasAnyGroup {
-                        controlsBar
-                    }
-
-                    if store.accounts.isEmpty {
-                        emptyState
-                    } else if filteredAccounts.isEmpty {
-                        Text("没有符合筛选条件的账号。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 36)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    } else if isShowingGroupedSections {
-                        VStack(alignment: .leading, spacing: 20) {
-                            ForEach(groupedSections) { section in
-                                groupSectionView(section)
-                            }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if !store.hasClientSecret {
+                            missingSecretBanner
                         }
-                    } else {
-                        accountsCollection(filteredAccounts, showGroupBadge: true)
-                    }
 
-                    bottomFooter
+                        if store.accounts.count >= 2 || hasAnyGroup {
+                            controlsBar
+                        }
+
+                        if store.accounts.isEmpty {
+                            emptyState
+                        } else if filteredAccounts.isEmpty {
+                            Text("没有符合筛选条件的账号。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 36)
+                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        } else if isShowingGroupedSections {
+                            VStack(alignment: .leading, spacing: 20) {
+                                ForEach(groupedSections) { section in
+                                    groupSectionView(section, viewportWidth: viewportWidth)
+                                }
+                            }
+                        } else {
+                            accountsCollection(filteredAccounts, showGroupBadge: true, viewportWidth: viewportWidth)
+                        }
+
+                        bottomFooter
+                    }
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.top, 14)
+                    .padding(.bottom, 28)
+                    .frame(maxWidth: 1320)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, horizontalPadding)
-                .padding(.top, 14)
-                .padding(.bottom, 28)
-                .frame(maxWidth: 1320)
-                .frame(maxWidth: .infinity)
+                .scrollDismissesKeyboard(.interactively)
+                .refreshable {
+                    await store.refreshAll()
+                }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .refreshable {
-                await store.refreshAll()
+            .safeAreaInset(edge: .top, spacing: 0) {
+                stickyHeaderBar
             }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            stickyHeaderBar
         }
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -392,7 +401,7 @@ struct ContentView: View {
     // MARK: - Group Section & Adaptive Grid
 
     @ViewBuilder
-    private func groupSectionView(_ section: AccountGroupSection) -> some View {
+    private func groupSectionView(_ section: AccountGroupSection, viewportWidth: CGFloat) -> some View {
         let isCollapsed = collapsedGroups.contains(section.id)
         VStack(alignment: .leading, spacing: 10) {
             Button {
@@ -436,15 +445,19 @@ struct ContentView: View {
             .buttonStyle(.plain)
 
             if !isCollapsed {
-                accountsCollection(section.accounts, showGroupBadge: false)
+                accountsCollection(section.accounts, showGroupBadge: false, viewportWidth: viewportWidth)
             }
         }
     }
 
     @ViewBuilder
-    private func accountsCollection(_ list: [AccountRecord], showGroupBadge: Bool) -> some View {
-        if isRegularWidth {
-            let columns = [GridItem(.adaptive(minimum: 350, maximum: 600), spacing: 14, alignment: .top)]
+    private func accountsCollection(_ list: [AccountRecord], showGroupBadge: Bool, viewportWidth: CGFloat) -> some View {
+        let colsCount = columnCount(for: list.count, width: viewportWidth)
+        if colsCount > 1 {
+            let columns = Array(
+                repeating: GridItem(.flexible(), spacing: 14, alignment: .top),
+                count: colsCount
+            )
             LazyVGrid(columns: columns, spacing: 14) {
                 ForEach(list) { account in
                     draggableAccountCard(account, showGroupBadge: showGroupBadge)
