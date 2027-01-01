@@ -81,6 +81,7 @@ final class QuotaStore: ObservableObject {
             if !trimmedAlias.isEmpty { accounts[idx].alias = trimmedAlias }
             accounts[idx].needsReauth = false
             accounts[idx].quotaError = ""
+            accounts[idx].validationURL = nil
         } else {
             accounts.append(AccountRecord(
                 id: id,
@@ -91,6 +92,7 @@ final class QuotaStore: ObservableObject {
                 needsReauth: false,
                 quota: nil,
                 quotaError: "",
+                validationURL: nil,
                 addedAt: Date()
             ))
         }
@@ -165,6 +167,13 @@ final class QuotaStore: ObservableObject {
             if !result.plan.isEmpty { accounts[curIdx].plan = result.plan }
             accounts[curIdx].needsReauth = false
             accounts[curIdx].quotaError = ""
+            accounts[curIdx].validationURL = nil
+            persistAccounts()
+        } catch GoogleAPIError.validationRequired(let msg, let url) {
+            guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+            accounts[curIdx].needsReauth = false
+            accounts[curIdx].quotaError = msg
+            accounts[curIdx].validationURL = url
             persistAccounts()
         } catch GoogleAPIError.reauthRequired(let msg) {
             // One retry after refreshing token if client_secret is available.
@@ -178,17 +187,27 @@ final class QuotaStore: ObservableObject {
                     if !retry.plan.isEmpty { accounts[curIdx].plan = retry.plan }
                     accounts[curIdx].needsReauth = false
                     accounts[curIdx].quotaError = ""
+                    accounts[curIdx].validationURL = nil
+                    persistAccounts()
+                    return
+                } catch GoogleAPIError.validationRequired(let vMsg, let vURL) {
+                    guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+                    accounts[curIdx].needsReauth = false
+                    accounts[curIdx].quotaError = vMsg
+                    accounts[curIdx].validationURL = vURL
                     persistAccounts()
                     return
                 } catch GoogleAPIError.reauthRequired(let reMsg) {
                     guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
                     accounts[curIdx].needsReauth = true
                     accounts[curIdx].quotaError = reMsg
+                    accounts[curIdx].validationURL = nil
                     persistAccounts()
                     return
                 } catch {
                     guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
                     accounts[curIdx].quotaError = error.localizedDescription
+                    accounts[curIdx].validationURL = nil
                     persistAccounts()
                     return
                 }
@@ -196,10 +215,12 @@ final class QuotaStore: ObservableObject {
             guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
             accounts[curIdx].needsReauth = true
             accounts[curIdx].quotaError = hasClientSecret ? msg : "Token 已过期，请在设置中填写 client_secret 或重新导入"
+            accounts[curIdx].validationURL = nil
             persistAccounts()
         } catch {
             guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
             accounts[curIdx].quotaError = error.localizedDescription
+            accounts[curIdx].validationURL = nil
             persistAccounts()
         }
     }

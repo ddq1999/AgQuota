@@ -31,6 +31,7 @@ struct AccountRecord: Codable, Identifiable {
     var needsReauth: Bool
     var quota: QuotaSnapshot?
     var quotaError: String
+    var validationURL: String?
     var addedAt: Date
 
     var displayName: String {

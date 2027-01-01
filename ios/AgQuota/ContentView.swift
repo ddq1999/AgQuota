@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private enum AccountSortMode: String, CaseIterable, Identifiable {
     case added = "添加顺序"
@@ -409,6 +410,7 @@ struct ContentView: View {
 }
 
 private struct AccountQuotaCard: View {
+    @Environment(\.openURL) private var openURL
     let account: AccountRecord
     let isBusy: Bool
     let onRefresh: () -> Void
@@ -475,6 +477,13 @@ private struct AccountQuotaCard: View {
                         } label: {
                             Label("重新授权", systemImage: "key")
                         }
+                        if !account.quotaError.isEmpty {
+                            Button {
+                                UIPasteboard.general.string = [account.quotaError, account.validationURL ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+                            } label: {
+                                Label("复制报错详情", systemImage: "doc.on.doc")
+                            }
+                        }
                         Divider()
                         Button(role: .destructive) {
                             onDelete()
@@ -496,9 +505,21 @@ private struct AccountQuotaCard: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             } else if !account.quotaError.isEmpty {
-                Text(account.quotaError)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(account.quotaError)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    if let vURL = account.validationURL, let url = URL(string: vURL) {
+                        Button {
+                            openURL(url)
+                        } label: {
+                            Label("前往验证账号", systemImage: "arrow.up.right.square")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
             }
 
             if let groups = account.quota?.groups, !groups.isEmpty {

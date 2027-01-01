@@ -6,6 +6,7 @@ enum GoogleAPIError: LocalizedError {
     case missingClientSecret
     case invalidInput(String)
     case reauthRequired(String)
+    case validationRequired(String, String)
     case httpError(Int, String)
     case decodingError(String)
 
@@ -16,6 +17,8 @@ enum GoogleAPIError: LocalizedError {
         case .invalidInput(let msg):
             return msg
         case .reauthRequired(let msg):
+            return msg
+        case .validationRequired(let msg, _):
             return msg
         case .httpError(let code, let msg):
             return "请求失败 (HTTP \(code))：\(msg)"
@@ -254,8 +257,13 @@ enum GoogleAPIService {
             throw GoogleAPIError.reauthRequired("Token 已过期或失效 (HTTP 401)")
         }
         guard (200..<300).contains(status) else {
-            let msg = String(data: data, encoding: .utf8) ?? ""
-            throw GoogleAPIError.httpError(status, String(msg.prefix(160)))
+            let parsed = parseAPIError(data: data)
+            if let vURL = parsed.validationURL, !vURL.isEmpty {
+                let msg = parsed.message.isEmpty ? "需要验证账号后才能查看额度" : parsed.message
+                throw GoogleAPIError.validationRequired(msg, vURL)
+            }
+            let msg = parsed.message.isEmpty ? (String(data: data, encoding: .utf8) ?? "") : parsed.message
+            throw GoogleAPIError.httpError(status, String(msg.prefix(500)))
         }
 
         let groups = try parseQuotaSummary(data: data)
@@ -288,6 +296,53 @@ enum GoogleAPIService {
             expiry: expiry,
             idToken: (decoded.id_token?.isEmpty == false ? decoded.id_token! : existingIDToken)
         )
+    }
+
+    private static func parseAPIError(data: Data) -> (message: String, validationURL: String?) {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let err = root["error"] as? [String: Any] else {
+            return ("", nil)
+        }
+        var message = (err["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var foundURL: String?
+
+        if let details = err["details"] as? [[String: Any]] {
+            for item in details {
+                if let meta = item["metadata"] as? [String: Any] {
+                    for key in ["validation_url", "validationUrl", "appeal_url", "appealUrl", "verification_url", "url"] {
+                        if let u = meta[key] as? String, u.hasPrefix("http") {
+                            foundURL = u
+                            break
+                        }
+                    }
+                    if message.isEmpty, let msg = meta["validation_error_message"] as? String, !msg.isEmpty {
+                        message = msg
+                    } else if let extra = meta["validation_error_message"] as? String, !extra.isEmpty, !message.contains(extra) {
+                        message = "\(message)\n\(extra)"
+                    }
+                }
+                if foundURL == nil, let links = item["links"] as? [[String: Any]] {
+                    for link in links {
+                        if let u = link["url"] as? String, u.hasPrefix("http") {
+                            foundURL = u
+                            break
+                        }
+                    }
+                }
+                if foundURL != nil { break }
+            }
+        }
+        // Fallback: scan raw error JSON string for any https URL if still missing.
+        if foundURL == nil, let text = String(data: data, encoding: .utf8) {
+            let pattern = #"https://[^\s"\\]+"#
+            if let range = text.range(of: pattern, options: .regularExpression) {
+                let candidate = String(text[range])
+                if !candidate.hasPrefix("https://type.googleapis.com") && !candidate.hasPrefix("https://www.googleapis.com/error") {
+                    foundURL = candidate
+                }
+            }
+        }
+        return (message, foundURL)
     }
 
     private static func parsePlanTier(data: Data) -> String {
