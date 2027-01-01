@@ -128,6 +128,48 @@ final class QuotaStore: ObservableObject {
         persistAccounts()
     }
 
+    func makeBackupPayload() -> BackupPayload {
+        var items: [BackupAccountItem] = []
+        for rec in accounts {
+            if let cred: StoredCredential = KeychainStore.readCodable(StoredCredential.self, account: credentialKey(for: rec.id)) {
+                items.append(BackupAccountItem(record: rec, credential: cred))
+            }
+        }
+        return BackupPayload(
+            version: 1,
+            exportedAt: Date(),
+            clientSecret: clientSecret.trimmingCharacters(in: .whitespacesAndNewlines),
+            accounts: items
+        )
+    }
+
+    func restoreBackup(_ payload: BackupPayload, replaceExisting: Bool) -> Int {
+        if !payload.clientSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            clientSecret = payload.clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        if replaceExisting {
+            for old in accounts {
+                KeychainStore.delete(account: credentialKey(for: old.id))
+            }
+            accounts = []
+        }
+
+        var restoredCount = 0
+        for item in payload.accounts {
+            let rec = item.record
+            KeychainStore.saveCodable(item.credential, account: credentialKey(for: rec.id))
+            if let idx = accounts.firstIndex(where: { $0.id == rec.id }) {
+                accounts[idx] = rec
+            } else {
+                accounts.append(rec)
+            }
+            restoredCount += 1
+        }
+        persistAccounts()
+        return restoredCount
+    }
+
     func refreshAll() async {
         guard !isRefreshing else { return }
         isRefreshing = true

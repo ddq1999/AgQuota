@@ -1,9 +1,14 @@
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @ObservedObject var store: QuotaStore
     @Environment(\.dismiss) private var dismiss
     @State private var secretDraft = ""
+    @State private var showExportSheet = false
+    @State private var showImportSheet = false
+    @State private var statusBanner: String?
 
     var body: some View {
         NavigationStack {
@@ -15,16 +20,40 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Text("只保存在你本机的 iOS Keychain 中，不会上传到任何第三方服务器。也可在 Codemagic 环境变量 AG_CLIENT_SECRET 中打包时注入。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text("在光帆 Linux 上提取提示：可在 Antigravity 安装目录的二进制中搜索 GOCSPX-。")
+                    Button {
+                        showExportSheet = true
+                    } label: {
+                        Label("导出加密备份", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(store.accounts.isEmpty && secretDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button {
+                        showImportSheet = true
+                    } label: {
+                        Label("导入加密备份", systemImage: "square.and.arrow.down")
+                    }
+                } header: {
+                    Text("备份与迁移（换全能签证书必用）")
+                } footer: {
+                    Text("换新 .p12 证书时 Team ID 会变化导致系统清空 Keychain。更换前先导出加密备份，装好新包后导入即可无损恢复全部账号、备注、排序和 client_secret。")
+                }
+
+                if let statusBanner = statusBanner {
+                    Section {
+                        Text(statusBanner)
+                            .font(.footnote)
+                            .foregroundStyle(.green)
+                    }
+                }
+
+                Section {
+                    Text("所有凭据仅保存在本机 iOS Keychain 中，备份使用 AES-256-GCM + 口令本地加密，不上传任何服务器。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
 
                 Section("关于") {
-                    LabeledContent("功能", value: "仅查看多账号剩余额度")
+                    LabeledContent("已保存账号", value: "\(store.accounts.count) 个")
                     LabeledContent("凭据存储", value: "iOS Keychain（本机）")
                     LabeledContent("OAuth Client ID", value: "Antigravity Desktop")
                 }
@@ -42,9 +71,265 @@ struct SettingsView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showExportSheet) {
+                ExportBackupSheet(store: store) { msg in
+                    statusBanner = msg
+                }
+            }
+            .sheet(isPresented: $showImportSheet) {
+                ImportBackupSheet(store: store) { msg in
+                    secretDraft = store.clientSecret
+                    statusBanner = msg
+                }
+            }
             .onAppear {
                 secretDraft = store.clientSecret
             }
         }
+    }
+}
+
+private struct ExportBackupSheet: View {
+    @ObservedObject var store: QuotaStore
+    let onCompleted: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var password = ""
+    @State private var confirmPassword = ""
+    @State private var isWorking = false
+    @State private var errorMessage: String?
+    @State private var exportDocument: BackupTextDocument?
+    @State private var showFileExporter = false
+    @State private var defaultFilename = "AgQuota-Backup"
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("设置备份加密口令") {
+                    SecureField("输入加密口令（至少 4 位）", text: $password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("再次输入确认口令", text: $confirmPassword)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                Section {
+                    Button {
+                        Task { await prepareExport(asFile: true) }
+                    } label: {
+                        HStack {
+                            Label("保存到「文件」App", systemImage: "folder")
+                            Spacer()
+                            if isWorking { ProgressView() }
+                        }
+                    }
+                    .disabled(isWorking)
+
+                    Button {
+                        Task { await prepareExport(asFile: false) }
+                    } label: {
+                        Label("复制加密备份文本", systemImage: "doc.on.doc")
+                    }
+                    .disabled(isWorking)
+                } footer: {
+                    Text("将包含 \(store.accounts.count) 个账号的登录凭据、备注、自定义顺序及 client_secret。请妥善保管加密口令，忘记口令无法解密。")
+                }
+
+                if let errorMessage = errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("导出加密备份")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .fileExporter(
+                isPresented: $showFileExporter,
+                document: exportDocument ?? BackupTextDocument(),
+                contentType: .plainText,
+                defaultFilename: defaultFilename
+            ) { result in
+                switch result {
+                case .success:
+                    onCompleted("已导出加密备份文件（含 \(store.accounts.count) 个账号）")
+                    dismiss()
+                case .failure(let err):
+                    errorMessage = "保存文件失败：\(err.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func prepareExport(asFile: Bool) async {
+        errorMessage = nil
+        let pwd = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        let confirm = confirmPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard pwd.count >= 4 else {
+            errorMessage = "口令至少需要 4 个字符"
+            return
+        }
+        guard pwd == confirm else {
+            errorMessage = "两次输入的口令不一致"
+            return
+        }
+
+        isWorking = true
+        let payload = store.makeBackupPayload()
+        do {
+            let encrypted: String = try await Task.detached(priority: .userInitiated) {
+                try BackupCrypto.encrypt(payload: payload, password: pwd)
+            }.value
+
+            if asFile {
+                let df = DateFormatter()
+                df.dateFormat = "yyyyMMdd-HHmm"
+                defaultFilename = "AgQuota-Backup-\(df.string(from: Date()))"
+                exportDocument = BackupTextDocument(text: encrypted)
+                showFileExporter = true
+            } else {
+                UIPasteboard.general.string = encrypted
+                onCompleted("已复制加密备份文本到剪贴板（含 \(payload.accounts.count) 个账号）")
+                dismiss()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isWorking = false
+    }
+}
+
+private struct ImportBackupSheet: View {
+    @ObservedObject var store: QuotaStore
+    let onCompleted: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var backupText = ""
+    @State private var password = ""
+    @State private var replaceExisting = false
+    @State private var isWorking = false
+    @State private var errorMessage: String?
+    @State private var showFileImporter = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("第一步：载入加密备份") {
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Label("从「文件」App 选择备份文件", systemImage: "doc.badge.plus")
+                    }
+
+                    Button {
+                        if let clip = UIPasteboard.general.string, !clip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            backupText = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                            errorMessage = nil
+                        } else {
+                            errorMessage = "剪贴板为空"
+                        }
+                    } label: {
+                        Label("从剪贴板粘贴备份文本", systemImage: "doc.on.clipboard")
+                    }
+
+                    TextEditor(text: $backupText)
+                        .frame(minHeight: 90)
+                        .font(.caption.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                Section("第二步：输入口令并恢复") {
+                    SecureField("输入导出时设置的口令", text: $password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    if !store.accounts.isEmpty {
+                        Picker("恢复模式", selection: $replaceExisting) {
+                            Text("合并到现有列表").tag(false)
+                            Text("完全覆盖（还原备份顺序）").tag(true)
+                        }
+                    }
+
+                    Button {
+                        Task { await runImport() }
+                    } label: {
+                        HStack {
+                            Text("解密并恢复")
+                            Spacer()
+                            if isWorking { ProgressView() }
+                        }
+                    }
+                    .disabled(isWorking || backupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if let errorMessage = errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("导入加密备份")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .fileImporter(
+                isPresented: $showFileImporter,
+                allowedContentTypes: [.plainText, .data],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer {
+                        if accessed { url.stopAccessingSecurityScopedResource() }
+                    }
+                    do {
+                        backupText = try String(contentsOf: url, encoding: .utf8)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        errorMessage = nil
+                    } catch {
+                        errorMessage = "读取文件失败：\(error.localizedDescription)"
+                    }
+                case .failure(let err):
+                    errorMessage = "选择文件失败：\(err.localizedDescription)"
+                }
+            }
+            .onAppear {
+                replaceExisting = store.accounts.isEmpty
+            }
+        }
+    }
+
+    private func runImport() async {
+        errorMessage = nil
+        let raw = backupText
+        let pwd = password
+        isWorking = true
+        do {
+            let payload: BackupPayload = try await Task.detached(priority: .userInitiated) {
+                try BackupCrypto.decrypt(text: raw, password: pwd)
+            }.value
+            let count = store.restoreBackup(payload, replaceExisting: replaceExisting)
+            onCompleted("已恢复 \(count) 个账号\(payload.clientSecret.isEmpty ? "" : "及 client_secret")")
+            dismiss()
+            Task { await store.refreshAll() }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isWorking = false
     }
 }
