@@ -1,0 +1,206 @@
+import CryptoKit
+import Foundation
+
+@MainActor
+final class QuotaStore: ObservableObject {
+    @Published var accounts: [AccountRecord] = []
+    @Published var isRefreshing = false
+    @Published var refreshProgressText: String = ""
+    @Published var globalError: String?
+    @Published var clientSecret: String {
+        didSet {
+            KeychainStore.saveString(clientSecret.trimmingCharacters(in: .whitespacesAndNewlines), account: secretKey)
+        }
+    }
+
+    private let accountsMetaKey = "agquota.accounts.meta"
+    private let secretKey = "agquota.oauth.clientSecret"
+
+    init() {
+        let savedSecret = KeychainStore.readString(account: secretKey) ?? ""
+        if !savedSecret.isEmpty {
+            self.clientSecret = savedSecret
+        } else {
+            let bundled = (Bundle.main.object(forInfoDictionaryKey: "AGClientSecret") as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            self.clientSecret = bundled
+        }
+
+        if let loaded: [AccountRecord] = KeychainStore.readCodable([AccountRecord].self, account: accountsMetaKey) {
+            self.accounts = loaded
+        }
+    }
+
+    var hasClientSecret: Bool {
+        !clientSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func credentialKey(for id: String) -> String {
+        "agquota.cred.\(id)"
+    }
+
+    private func persistAccounts() {
+        KeychainStore.saveCodable(accounts, account: accountsMetaKey)
+    }
+
+    func addWithCredential(_ initialCred: StoredCredential, alias: String) async throws {
+        var cred = initialCred
+        var claims = GoogleAPIService.decodeJWTClaims(cred.idToken)
+
+        if (claims.id.isEmpty || claims.email.isEmpty) && !cred.accessToken.isEmpty {
+            let fetched = await GoogleAPIService.fetchUserInfo(accessToken: cred.accessToken)
+            if !fetched.id.isEmpty { claims.id = fetched.id }
+            if !fetched.email.isEmpty { claims.email = fetched.email }
+            if !fetched.name.isEmpty { claims.name = fetched.name }
+        }
+
+        // If access token was missing or expired during import, try refreshing first.
+        if cred.accessToken.isEmpty && !cred.refreshToken.isEmpty && hasClientSecret {
+            cred = try await GoogleAPIService.refreshToken(credential: cred, clientSecret: clientSecret)
+            let fetched = await GoogleAPIService.fetchUserInfo(accessToken: cred.accessToken)
+            if !fetched.id.isEmpty { claims.id = fetched.id }
+            if !fetched.email.isEmpty { claims.email = fetched.email }
+            if !fetched.name.isEmpty { claims.name = fetched.name }
+        }
+
+        let id: String
+        if !claims.id.isEmpty {
+            id = claims.id
+        } else {
+            let seed = !claims.email.isEmpty ? claims.email : (cred.refreshToken.isEmpty ? cred.accessToken : cred.refreshToken)
+            let digest = SHA256.hash(data: Data(seed.utf8)).prefix(8)
+            id = "ag-" + digest.map { String(format: "%02x", $0) }.joined()
+        }
+
+        KeychainStore.saveCodable(cred, account: credentialKey(for: id))
+
+        let trimmedAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let idx = accounts.firstIndex(where: { $0.id == id }) {
+            accounts[idx].email = claims.email.isEmpty ? accounts[idx].email : claims.email
+            accounts[idx].name = claims.name.isEmpty ? accounts[idx].name : claims.name
+            if !trimmedAlias.isEmpty { accounts[idx].alias = trimmedAlias }
+            accounts[idx].needsReauth = false
+            accounts[idx].quotaError = ""
+        } else {
+            accounts.append(AccountRecord(
+                id: id,
+                email: claims.email,
+                name: claims.name,
+                alias: trimmedAlias,
+                plan: "",
+                needsReauth: false,
+                quota: nil,
+                quotaError: "",
+                addedAt: Date()
+            ))
+        }
+        persistAccounts()
+        await refreshAccount(id: id)
+    }
+
+    func renameAccount(id: String, alias: String) {
+        guard let idx = accounts.firstIndex(where: { $0.id == id }) else { return }
+        accounts[idx].alias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        persistAccounts()
+    }
+
+    func deleteAccount(id: String) {
+        accounts.removeAll { $0.id == id }
+        KeychainStore.delete(account: credentialKey(for: id))
+        persistAccounts()
+    }
+
+    func refreshAll() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        globalError = nil
+        let ids = accounts.map(\.id)
+        let total = ids.count
+        for (idx, id) in ids.enumerated() {
+            refreshProgressText = "正在刷新 \(idx + 1)/\(total)"
+            await refreshAccount(id: id)
+        }
+        refreshProgressText = ""
+        isRefreshing = false
+    }
+
+    func refreshAccount(id: String) async {
+        guard let idx = accounts.firstIndex(where: { $0.id == id }) else { return }
+        guard var cred: StoredCredential = KeychainStore.readCodable(StoredCredential.self, account: credentialKey(for: id)) else {
+            accounts[idx].needsReauth = true
+            accounts[idx].quotaError = "本地凭据丢失，请重新添加"
+            persistAccounts()
+            return
+        }
+
+        // Refresh access token proactively if expiring within 5 minutes.
+        let needsRefresh: Bool = {
+            if cred.accessToken.isEmpty { return true }
+            if let expiry = cred.expiry {
+                return expiry.timeIntervalSinceNow < 300
+            }
+            return false
+        }()
+
+        if needsRefresh && !cred.refreshToken.isEmpty {
+            if hasClientSecret {
+                do {
+                    cred = try await GoogleAPIService.refreshToken(credential: cred, clientSecret: clientSecret)
+                    KeychainStore.saveCodable(cred, account: credentialKey(for: id))
+                } catch GoogleAPIError.reauthRequired(let msg) {
+                    accounts[idx].needsReauth = true
+                    accounts[idx].quotaError = msg
+                    persistAccounts()
+                    return
+                } catch {
+                    accounts[idx].quotaError = error.localizedDescription
+                }
+            }
+        }
+
+        do {
+            let result = try await GoogleAPIService.fetchQuota(accessToken: cred.accessToken)
+            guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+            accounts[curIdx].quota = result.quota
+            if !result.plan.isEmpty { accounts[curIdx].plan = result.plan }
+            accounts[curIdx].needsReauth = false
+            accounts[curIdx].quotaError = ""
+            persistAccounts()
+        } catch GoogleAPIError.reauthRequired(let msg) {
+            // One retry after refreshing token if client_secret is available.
+            if !cred.refreshToken.isEmpty && hasClientSecret {
+                do {
+                    cred = try await GoogleAPIService.refreshToken(credential: cred, clientSecret: clientSecret)
+                    KeychainStore.saveCodable(cred, account: credentialKey(for: id))
+                    let retry = try await GoogleAPIService.fetchQuota(accessToken: cred.accessToken)
+                    guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+                    accounts[curIdx].quota = retry.quota
+                    if !retry.plan.isEmpty { accounts[curIdx].plan = retry.plan }
+                    accounts[curIdx].needsReauth = false
+                    accounts[curIdx].quotaError = ""
+                    persistAccounts()
+                    return
+                } catch GoogleAPIError.reauthRequired(let reMsg) {
+                    guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+                    accounts[curIdx].needsReauth = true
+                    accounts[curIdx].quotaError = reMsg
+                    persistAccounts()
+                    return
+                } catch {
+                    guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+                    accounts[curIdx].quotaError = error.localizedDescription
+                    persistAccounts()
+                    return
+                }
+            }
+            guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+            accounts[curIdx].needsReauth = true
+            accounts[curIdx].quotaError = hasClientSecret ? msg : "Token 已过期，请在设置中填写 client_secret 或重新导入"
+            persistAccounts()
+        } catch {
+            guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+            accounts[curIdx].quotaError = error.localizedDescription
+            persistAccounts()
+        }
+    }
+}
