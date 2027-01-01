@@ -39,6 +39,7 @@ struct ContentView: View {
     @State private var editTarget: AccountRecord?
     @State private var deleteTarget: AccountRecord?
     @State private var searchText = ""
+    @FocusState private var isSearchFocused: Bool
     @State private var sortMode: AccountSortMode = .custom
     @State private var filterMode: AccountFilterMode = .all
     @State private var selectedGroupFilter: String = "" // "" = all, "__UNGROUPED__" = ungrouped, else groupName
@@ -172,6 +173,9 @@ struct ContentView: View {
         ZStack {
             Color(uiColor: .systemGroupedBackground)
                 .ignoresSafeArea()
+                .onTapGesture {
+                    isSearchFocused = false
+                }
 
             ScrollView {
                 VStack(spacing: 16) {
@@ -182,8 +186,18 @@ struct ContentView: View {
                 .padding(.vertical, 20)
                 .frame(maxWidth: .infinity)
             }
+            .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 await store.refreshAll()
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") {
+                    isSearchFocused = false
+                }
+                .fontWeight(.semibold)
             }
         }
         .sheet(isPresented: $showSettings) {
@@ -229,6 +243,10 @@ struct ContentView: View {
     private var panelCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             headerRow
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if isSearchFocused { isSearchFocused = false }
+                }
 
             HStack {
                 Text("Antigravity 订阅 · 剩余额度")
@@ -362,27 +380,45 @@ struct ContentView: View {
     private var controlsBar: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField("搜索备注、邮箱、家庭组或套餐...", text: $searchText)
-                    .font(.footnote)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("搜索备注、邮箱、家庭组或套餐...", text: $searchText)
+                        .font(.footnote)
+                        .focused($isSearchFocused)
+                        .submitLabel(.search)
+                        .onSubmit {
+                            isSearchFocused = false
+                        }
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+
+                if isSearchFocused {
+                    Button("取消") {
+                        searchText = ""
+                        isSearchFocused = false
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+            .animation(.easeInOut(duration: 0.18), value: isSearchFocused)
 
             HStack(spacing: 8) {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -732,6 +768,7 @@ private struct EditAccountMetaView: View {
             }
             .navigationTitle("备注与家庭组")
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }

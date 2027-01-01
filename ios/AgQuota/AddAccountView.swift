@@ -137,6 +137,7 @@ struct AddAccountView: View {
             }
             .navigationTitle("添加账号")
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }

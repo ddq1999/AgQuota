@@ -63,6 +63,7 @@ struct SettingsView: View {
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -137,6 +138,7 @@ private struct ExportBackupView: View {
         }
         .navigationTitle("导出加密备份")
         .navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
         .fileExporter(
             isPresented: $showFileExporter,
             document: exportDocument ?? BackupTextDocument(),
@@ -276,6 +278,7 @@ private struct ImportBackupView: View {
         }
         .navigationTitle("导入加密备份")
         .navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
         .sheet(isPresented: $showFileImporter) {
             AnyFileDocumentPicker { result in
                 switch result {
