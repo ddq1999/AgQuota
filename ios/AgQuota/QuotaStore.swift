@@ -106,6 +106,22 @@ final class QuotaStore: ObservableObject {
         persistAccounts()
     }
 
+    func moveAccounts(from source: IndexSet, to destination: Int) {
+        accounts.move(fromOffsets: source, toOffset: destination)
+        persistAccounts()
+    }
+
+    func moveAccount(fromID: String, toID: String) {
+        guard fromID != toID,
+              let fromIndex = accounts.firstIndex(where: { $0.id == fromID }),
+              let toIndex = accounts.firstIndex(where: { $0.id == toID }) else { return }
+        accounts.move(
+            fromOffsets: IndexSet(integer: fromIndex),
+            toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex
+        )
+        persistAccounts()
+    }
+
     func deleteAccount(id: String) {
         accounts.removeAll { $0.id == id }
         KeychainStore.delete(account: credentialKey(for: id))
@@ -160,68 +176,85 @@ final class QuotaStore: ObservableObject {
             }
         }
 
-        do {
-            let result = try await GoogleAPIService.fetchQuota(accessToken: cred.accessToken)
+        let result = (try? await GoogleAPIService.fetchQuota(accessToken: cred.accessToken)) ?? (nil, "", GoogleAPIError.httpError(0, "网络请求失败"))
+        if let curIdx = accounts.firstIndex(where: { $0.id == id }), !result.plan.isEmpty {
+            accounts[curIdx].plan = result.plan
+        }
+
+        if let quota = result.quota {
             guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
-            accounts[curIdx].quota = result.quota
-            if !result.plan.isEmpty { accounts[curIdx].plan = result.plan }
+            accounts[curIdx].quota = quota
             accounts[curIdx].needsReauth = false
             accounts[curIdx].quotaError = ""
             accounts[curIdx].validationURL = nil
             persistAccounts()
-        } catch GoogleAPIError.validationRequired(let msg, let url) {
-            guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
-            accounts[curIdx].needsReauth = false
-            accounts[curIdx].quotaError = msg
-            accounts[curIdx].validationURL = url
-            persistAccounts()
-        } catch GoogleAPIError.reauthRequired(let msg) {
-            // One retry after refreshing token if client_secret is available.
-            if !cred.refreshToken.isEmpty && hasClientSecret {
-                do {
-                    cred = try await GoogleAPIService.refreshToken(credential: cred, clientSecret: clientSecret)
-                    KeychainStore.saveCodable(cred, account: credentialKey(for: id))
-                    let retry = try await GoogleAPIService.fetchQuota(accessToken: cred.accessToken)
-                    guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
-                    accounts[curIdx].quota = retry.quota
-                    if !retry.plan.isEmpty { accounts[curIdx].plan = retry.plan }
-                    accounts[curIdx].needsReauth = false
-                    accounts[curIdx].quotaError = ""
-                    accounts[curIdx].validationURL = nil
-                    persistAccounts()
-                    return
-                } catch GoogleAPIError.validationRequired(let vMsg, let vURL) {
-                    guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
-                    accounts[curIdx].needsReauth = false
-                    accounts[curIdx].quotaError = vMsg
-                    accounts[curIdx].validationURL = vURL
-                    persistAccounts()
-                    return
-                } catch GoogleAPIError.reauthRequired(let reMsg) {
-                    guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
-                    accounts[curIdx].needsReauth = true
-                    accounts[curIdx].quotaError = reMsg
-                    accounts[curIdx].validationURL = nil
-                    persistAccounts()
-                    return
-                } catch {
-                    guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
-                    accounts[curIdx].quotaError = error.localizedDescription
-                    accounts[curIdx].validationURL = nil
-                    persistAccounts()
-                    return
+            return
+        }
+
+        if let err = result.error {
+            switch err {
+            case GoogleAPIError.validationRequired(let msg, let url):
+                guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+                accounts[curIdx].needsReauth = false
+                accounts[curIdx].quotaError = msg
+                accounts[curIdx].validationURL = url
+                persistAccounts()
+            case GoogleAPIError.reauthRequired(let msg):
+                if !cred.refreshToken.isEmpty && hasClientSecret {
+                    do {
+                        cred = try await GoogleAPIService.refreshToken(credential: cred, clientSecret: clientSecret)
+                        KeychainStore.saveCodable(cred, account: credentialKey(for: id))
+                        let retry = try await GoogleAPIService.fetchQuota(accessToken: cred.accessToken)
+                        guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+                        if !retry.plan.isEmpty { accounts[curIdx].plan = retry.plan }
+                        if let quota = retry.quota {
+                            accounts[curIdx].quota = quota
+                            accounts[curIdx].needsReauth = false
+                            accounts[curIdx].quotaError = ""
+                            accounts[curIdx].validationURL = nil
+                        } else if let rErr = retry.error {
+                            switch rErr {
+                            case GoogleAPIError.validationRequired(let vMsg, let vURL):
+                                accounts[curIdx].needsReauth = false
+                                accounts[curIdx].quotaError = vMsg
+                                accounts[curIdx].validationURL = vURL
+                            case GoogleAPIError.reauthRequired(let reMsg):
+                                accounts[curIdx].needsReauth = true
+                                accounts[curIdx].quotaError = reMsg
+                                accounts[curIdx].validationURL = nil
+                            default:
+                                accounts[curIdx].quotaError = rErr.localizedDescription
+                                accounts[curIdx].validationURL = nil
+                            }
+                        }
+                        persistAccounts()
+                        return
+                    } catch GoogleAPIError.reauthRequired(let reMsg) {
+                        guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+                        accounts[curIdx].needsReauth = true
+                        accounts[curIdx].quotaError = reMsg
+                        accounts[curIdx].validationURL = nil
+                        persistAccounts()
+                        return
+                    } catch {
+                        guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+                        accounts[curIdx].quotaError = error.localizedDescription
+                        accounts[curIdx].validationURL = nil
+                        persistAccounts()
+                        return
+                    }
                 }
+                guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+                accounts[curIdx].needsReauth = true
+                accounts[curIdx].quotaError = hasClientSecret ? msg : "Token 已过期，请在设置中填写 client_secret 或重新导入"
+                accounts[curIdx].validationURL = nil
+                persistAccounts()
+            default:
+                guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
+                accounts[curIdx].quotaError = err.localizedDescription
+                accounts[curIdx].validationURL = nil
+                persistAccounts()
             }
-            guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
-            accounts[curIdx].needsReauth = true
-            accounts[curIdx].quotaError = hasClientSecret ? msg : "Token 已过期，请在设置中填写 client_secret 或重新导入"
-            accounts[curIdx].validationURL = nil
-            persistAccounts()
-        } catch {
-            guard let curIdx = accounts.firstIndex(where: { $0.id == id }) else { return }
-            accounts[curIdx].quotaError = error.localizedDescription
-            accounts[curIdx].validationURL = nil
-            persistAccounts()
         }
     }
 }

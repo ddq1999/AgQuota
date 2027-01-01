@@ -1,8 +1,9 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 private enum AccountSortMode: String, CaseIterable, Identifiable {
-    case added = "添加顺序"
+    case custom = "自定义顺序"
     case gemini5h = "Gemini 5h 优先"
     case claude5h = "Claude 5h 优先"
     case needsAttention = "异常/需重登优先"
@@ -14,6 +15,7 @@ private enum AccountFilterMode: String, CaseIterable, Identifiable {
     case all = "全部"
     case ultra = "ULTRA"
     case pro = "PRO"
+    case free = "FREE"
     case reauth = "需重登"
 
     var id: String { rawValue }
@@ -25,13 +27,22 @@ struct ContentView: View {
 
     @State private var showAddAccount = false
     @State private var showSettings = false
+    @State private var showReorderSheet = false
     @State private var reauthAlias = ""
     @State private var renameTarget: AccountRecord?
     @State private var renameDraft = ""
     @State private var deleteTarget: AccountRecord?
     @State private var searchText = ""
-    @State private var sortMode: AccountSortMode = .added
+    @State private var sortMode: AccountSortMode = .custom
     @State private var filterMode: AccountFilterMode = .all
+    @State private var draggingAccountID: String?
+
+    private var canDirectDragReorder: Bool {
+        sortMode == .custom
+            && filterMode == .all
+            && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && store.accounts.count >= 2
+    }
 
     private var filteredAccounts: [AccountRecord] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -43,6 +54,8 @@ struct ContentView: View {
                 if acc.plan != "ULTRA" { return false }
             case .pro:
                 if acc.plan != "PRO" { return false }
+            case .free:
+                if acc.plan != "FREE" { return false }
             case .reauth:
                 if !acc.needsReauth && acc.quotaError.isEmpty { return false }
             }
@@ -54,8 +67,8 @@ struct ContentView: View {
         }
 
         switch sortMode {
-        case .added:
-            return base.sorted { $0.addedAt < $1.addedAt }
+        case .custom:
+            return base
         case .gemini5h:
             return base.sorted { remainingFraction($0, groupID: "gemini", kind: "5h") > remainingFraction($1, groupID: "gemini", kind: "5h") }
         case .claude5h:
@@ -110,6 +123,11 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showAddAccount) {
             AddAccountView(store: store, initialAlias: reauthAlias)
+        }
+        .sheet(isPresented: $showReorderSheet) {
+            ReorderAccountsView(store: store) {
+                sortMode = .custom
+            }
         }
         .alert("修改备注名称", isPresented: Binding(
             get: { renameTarget != nil },
@@ -194,13 +212,13 @@ struct ContentView: View {
                 let columns = [GridItem(.flexible(), spacing: 12, alignment: .top), GridItem(.flexible(), spacing: 12, alignment: .top)]
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(filteredAccounts) { account in
-                        accountCard(account)
+                        draggableAccountCard(account)
                     }
                 }
             } else {
                 VStack(spacing: 12) {
                     ForEach(filteredAccounts) { account in
-                        accountCard(account)
+                        draggableAccountCard(account)
                     }
                 }
             }
@@ -275,6 +293,12 @@ struct ContentView: View {
                             }
                         }
                     }
+                    Divider()
+                    Button {
+                        showReorderSheet = true
+                    } label: {
+                        Label("拖动调整顺序...", systemImage: "line.3.horizontal")
+                    }
                 } label: {
                     Label(sortMode.rawValue, systemImage: "arrow.up.arrow.down")
                         .font(.caption.weight(.medium))
@@ -283,7 +307,43 @@ struct ContentView: View {
                         .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
                         .foregroundStyle(.primary)
                 }
+
+                Button {
+                    showReorderSheet = true
+                } label: {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                        .foregroundStyle(.primary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("拖动排序")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func draggableAccountCard(_ account: AccountRecord) -> some View {
+        let card = accountCard(account)
+        if canDirectDragReorder {
+            card
+                .opacity(draggingAccountID == account.id ? 0.55 : 1.0)
+                .onDrag {
+                    draggingAccountID = account.id
+                    return NSItemProvider(object: account.id as NSString)
+                }
+                .onDrop(
+                    of: [UTType.plainText],
+                    delegate: AccountDropDelegate(
+                        targetID: account.id,
+                        draggingID: $draggingAccountID,
+                        store: store
+                    )
+                )
+        } else {
+            card
         }
     }
 
@@ -291,6 +351,7 @@ struct ContentView: View {
         AccountQuotaCard(
             account: account,
             isBusy: store.isRefreshing,
+            canReorder: store.accounts.count >= 2,
             onRefresh: {
                 Task { await store.refreshAccount(id: account.id) }
             },
@@ -301,6 +362,9 @@ struct ContentView: View {
             onReauth: {
                 reauthAlias = account.alias
                 showAddAccount = true
+            },
+            onReorder: {
+                showReorderSheet = true
             },
             onDelete: {
                 deleteTarget = account
@@ -402,9 +466,97 @@ struct ContentView: View {
 
             Spacer()
 
-            Text("下拉页面可刷新全部额度")
+            Text(canDirectDragReorder ? "长按卡片或点 ≡ 可上下拖动排序" : "下拉页面可刷新全部额度")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct AccountDropDelegate: DropDelegate {
+    let targetID: String
+    @Binding var draggingID: String?
+    let store: QuotaStore
+
+    func dropEntered(info: DropInfo) {
+        guard let sourceID = draggingID, sourceID != targetID else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            store.moveAccount(fromID: sourceID, toID: targetID)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingID = nil
+        return true
+    }
+}
+
+private struct ReorderAccountsView: View {
+    @ObservedObject var store: QuotaStore
+    let onReordered: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(store.accounts) { account in
+                        HStack(spacing: 12) {
+                            Circle()
+                                .fill(Color(red: 0.25, green: 0.56, blue: 0.72))
+                                .frame(width: 34, height: 34)
+                                .overlay(
+                                    Text(account.avatarLetter)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                )
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(account.displayName)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    if !account.plan.isEmpty {
+                                        Text(account.plan)
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(Color.gray.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                if !account.email.isEmpty && account.email != account.displayName {
+                                    Text(account.email)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 2)
+                        .deleteDisabled(true)
+                    }
+                    .onMove { source, destination in
+                        store.moveAccounts(from: source, to: destination)
+                        onReordered()
+                    }
+                } header: {
+                    Text("按住右侧三条杠 ≡ 上下拖动即可调整顺序")
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("调整账号顺序")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
         }
     }
 }
@@ -413,9 +565,11 @@ private struct AccountQuotaCard: View {
     @Environment(\.openURL) private var openURL
     let account: AccountRecord
     let isBusy: Bool
+    let canReorder: Bool
     let onRefresh: () -> Void
     let onRename: () -> Void
     let onReauth: () -> Void
+    let onReorder: () -> Void
     let onDelete: () -> Void
 
     var body: some View {
@@ -471,6 +625,13 @@ private struct AccountQuotaCard: View {
                             onRename()
                         } label: {
                             Label("修改备注", systemImage: "pencil")
+                        }
+                        if canReorder {
+                            Button {
+                                onReorder()
+                            } label: {
+                                Label("拖动调整顺序", systemImage: "line.3.horizontal")
+                            }
                         }
                         Button {
                             onReauth()

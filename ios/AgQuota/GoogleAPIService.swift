@@ -233,41 +233,69 @@ enum GoogleAPIService {
         return (id, email, rawName.isEmpty ? email : rawName)
     }
 
-    static func fetchQuota(accessToken: String) async throws -> (quota: QuotaSnapshot, plan: String) {
+    static func fetchQuota(accessToken: String) async throws -> (quota: QuotaSnapshot?, plan: String, error: Error?) {
         let userAgent = "ag-quota/1.0 (antigravity/hub/2.32.2)"
+        let prodCloudCodeBase = "https://cloudcode-pa.googleapis.com/v1internal"
 
-        // Plan tier is fetched independently so quota still shows even if loadCodeAssist fails.
+        // Plan tier and cloudaicompanionProject are fetched independently so tier
+        // still updates even when quota returns HTTP 403.
         var plan = ""
+        var projectID = ""
         if let (status, data) = try? await postJSON(
             url: cloudCodeBase + ":loadCodeAssist",
             accessToken: accessToken,
             userAgent: userAgent,
             body: ["metadata": ["ideType": "ANTIGRAVITY"]]
         ), (200..<300).contains(status) {
-            plan = parsePlanTier(data: data)
+            let info = parseLoadCodeAssist(data: data)
+            plan = info.plan
+            projectID = info.projectID
         }
 
-        let (status, data) = try await postJSON(
-            url: cloudCodeBase + ":retrieveUserQuotaSummary",
-            accessToken: accessToken,
-            userAgent: userAgent,
-            body: [:]
-        )
-        if status == 401 {
-            throw GoogleAPIError.reauthRequired("Token 已过期或失效 (HTTP 401)")
+        // Try daily endpoint (with project if available, then empty body), then prod endpoint.
+        var attempts: [(String, [String: Any])] = []
+        if !projectID.isEmpty {
+            attempts.append((cloudCodeBase + ":retrieveUserQuotaSummary", ["project": projectID]))
         }
-        guard (200..<300).contains(status) else {
-            let parsed = parseAPIError(data: data)
-            if let vURL = parsed.validationURL, !vURL.isEmpty {
-                let msg = parsed.message.isEmpty ? "需要验证账号后才能查看额度" : parsed.message
-                throw GoogleAPIError.validationRequired(msg, vURL)
+        attempts.append((cloudCodeBase + ":retrieveUserQuotaSummary", [:]))
+        if !projectID.isEmpty {
+            attempts.append((prodCloudCodeBase + ":retrieveUserQuotaSummary", ["project": projectID]))
+        } else {
+            attempts.append((prodCloudCodeBase + ":retrieveUserQuotaSummary", [:]))
+        }
+
+        var firstError: Error?
+        for (url, body) in attempts {
+            do {
+                let (status, data) = try await postJSON(
+                    url: url,
+                    accessToken: accessToken,
+                    userAgent: userAgent,
+                    body: body
+                )
+                if status == 401 {
+                    return (nil, plan, GoogleAPIError.reauthRequired("Token 已过期或失效 (HTTP 401)"))
+                }
+                if (200..<300).contains(status) {
+                    let groups = try parseQuotaSummary(data: data)
+                    return (QuotaSnapshot(groups: groups, fetchedAt: Date()), plan, nil)
+                }
+                if firstError == nil {
+                    let parsed = parseAPIError(data: data)
+                    if let vURL = parsed.validationURL, !vURL.isEmpty {
+                        let msg = parsed.message.isEmpty ? "需要验证账号后才能查看额度" : parsed.message
+                        firstError = GoogleAPIError.validationRequired(msg, vURL)
+                    } else {
+                        let msg = parsed.message.isEmpty ? (String(data: data, encoding: .utf8) ?? "") : parsed.message
+                        firstError = GoogleAPIError.httpError(status, String(msg.prefix(500)))
+                    }
+                }
+            } catch {
+                if firstError == nil { firstError = error }
             }
-            let msg = parsed.message.isEmpty ? (String(data: data, encoding: .utf8) ?? "") : parsed.message
-            throw GoogleAPIError.httpError(status, String(msg.prefix(500)))
         }
 
-        let groups = try parseQuotaSummary(data: data)
-        return (QuotaSnapshot(groups: groups, fetchedAt: Date()), plan)
+        return (nil, plan, firstError ?? GoogleAPIError.httpError(0, "无法获取额度"))
     }
 
     // MARK: - Helpers
@@ -323,7 +351,9 @@ enum GoogleAPIService {
                 }
                 if foundURL == nil, let links = item["links"] as? [[String: Any]] {
                     for link in links {
-                        if let u = link["url"] as? String, u.hasPrefix("http") {
+                        let desc = (link["description"] as? String ?? "").lowercased()
+                        if let u = link["url"] as? String, u.hasPrefix("http"),
+                           (desc.contains("verify") || desc.contains("appeal") || u.contains("verify") || u.contains("validation")) {
                             foundURL = u
                             break
                         }
@@ -332,32 +362,36 @@ enum GoogleAPIService {
                 if foundURL != nil { break }
             }
         }
-        // Fallback: scan raw error JSON string for any https URL if still missing.
-        if foundURL == nil, let text = String(data: data, encoding: .utf8) {
-            let pattern = #"https://[^\s"\\]+"#
-            if let range = text.range(of: pattern, options: .regularExpression) {
-                let candidate = String(text[range])
-                if !candidate.hasPrefix("https://type.googleapis.com") && !candidate.hasPrefix("https://www.googleapis.com/error") {
-                    foundURL = candidate
-                }
-            }
-        }
         return (message, foundURL)
     }
 
-    private static func parsePlanTier(data: Data) -> String {
-        struct Tier: Decodable { let id: String? }
-        struct LoadResp: Decodable {
-            let paidTier: Tier?
-            let currentTier: Tier?
+    private static func parseLoadCodeAssist(data: Data) -> (plan: String, projectID: String) {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ("", "")
         }
-        guard let decoded = try? JSONDecoder().decode(LoadResp.self, from: data) else { return "" }
-        let rawTier = (decoded.paidTier?.id?.isEmpty == false ? decoded.paidTier?.id : decoded.currentTier?.id) ?? ""
+        let paidID = (obj["paidTier"] as? [String: Any])?["id"] as? String ?? ""
+        let curID = (obj["currentTier"] as? [String: Any])?["id"] as? String ?? ""
+        let rawTier = !paidID.isEmpty ? paidID : curID
         let lower = rawTier.lowercased()
-        if lower.contains("ultra") { return "ULTRA" }
-        if lower.contains("pro") { return "PRO" }
-        if !lower.isEmpty { return "FREE" }
-        return ""
+        let plan: String
+        if lower.contains("ultra") {
+            plan = "ULTRA"
+        } else if lower.contains("pro") {
+            plan = "PRO"
+        } else if !lower.isEmpty {
+            plan = "FREE"
+        } else {
+            plan = ""
+        }
+
+        var projectID = ""
+        if let pStr = obj["cloudaicompanionProject"] as? String {
+            projectID = pStr.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if let pObj = obj["cloudaicompanionProject"] as? [String: Any],
+                  let pid = pObj["id"] as? String {
+            projectID = pid.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return (plan, projectID)
     }
 
     private static func parseQuotaSummary(data: Data) throws -> [QuotaGroup] {
