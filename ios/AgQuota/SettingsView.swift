@@ -6,8 +6,6 @@ struct SettingsView: View {
     @ObservedObject var store: QuotaStore
     @Environment(\.dismiss) private var dismiss
     @State private var secretDraft = ""
-    @State private var showExportSheet = false
-    @State private var showImportSheet = false
     @State private var statusBanner: String?
 
     var body: some View {
@@ -20,22 +18,27 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Button {
-                        showExportSheet = true
+                    NavigationLink {
+                        ExportBackupView(store: store) { msg in
+                            statusBanner = msg
+                        }
                     } label: {
                         Label("导出加密备份", systemImage: "square.and.arrow.up")
                     }
                     .disabled(store.accounts.isEmpty && secretDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                    Button {
-                        showImportSheet = true
+                    NavigationLink {
+                        ImportBackupView(store: store) { msg in
+                            secretDraft = store.clientSecret
+                            statusBanner = msg
+                        }
                     } label: {
                         Label("导入加密备份", systemImage: "square.and.arrow.down")
                     }
                 } header: {
                     Text("备份与迁移（换全能签证书必用）")
                 } footer: {
-                    Text("换新 .p12 证书时 Team ID 会变化导致系统清空 Keychain。更换前先导出加密备份，装好新包后导入即可无损恢复全部账号、备注、排序和 client_secret。")
+                    Text("换新 .p12 证书时 Team ID 会变化导致系统清空 Keychain。更换前先导出加密备份，装好新包后导入即可无损恢复全部账号、备注、家庭组、排序和 client_secret。")
                 }
 
                 if let statusBanner = statusBanner {
@@ -71,17 +74,6 @@ struct SettingsView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showExportSheet) {
-                ExportBackupSheet(store: store) { msg in
-                    statusBanner = msg
-                }
-            }
-            .sheet(isPresented: $showImportSheet) {
-                ImportBackupSheet(store: store) { msg in
-                    secretDraft = store.clientSecret
-                    statusBanner = msg
-                }
-            }
             .onAppear {
                 secretDraft = store.clientSecret
             }
@@ -89,7 +81,7 @@ struct SettingsView: View {
     }
 }
 
-private struct ExportBackupSheet: View {
+private struct ExportBackupView: View {
     @ObservedObject var store: QuotaStore
     let onCompleted: (String) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -100,70 +92,63 @@ private struct ExportBackupSheet: View {
     @State private var errorMessage: String?
     @State private var exportDocument: BackupTextDocument?
     @State private var showFileExporter = false
-    @State private var defaultFilename = "AgQuota-Backup"
+    @State private var defaultFilename = "AgQuota-Backup.txt"
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("设置备份加密口令") {
-                    SecureField("输入加密口令（至少 4 位）", text: $password)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("再次输入确认口令", text: $confirmPassword)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
+        Form {
+            Section("设置备份加密口令") {
+                SecureField("输入加密口令（至少 4 位）", text: $password)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("再次输入确认口令", text: $confirmPassword)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
 
+            Section {
+                Button {
+                    Task { await prepareExport(asFile: true) }
+                } label: {
+                    HStack {
+                        Label("保存到「文件」App", systemImage: "folder")
+                        Spacer()
+                        if isWorking { ProgressView() }
+                    }
+                }
+                .disabled(isWorking)
+
+                Button {
+                    Task { await prepareExport(asFile: false) }
+                } label: {
+                    Label("复制加密备份文本", systemImage: "doc.on.doc")
+                }
+                .disabled(isWorking)
+            } footer: {
+                Text("将包含 \(store.accounts.count) 个账号的登录凭据、备注、家庭组、自定义顺序及 client_secret。请妥善保管加密口令，忘记口令无法解密。")
+            }
+
+            if let errorMessage = errorMessage {
                 Section {
-                    Button {
-                        Task { await prepareExport(asFile: true) }
-                    } label: {
-                        HStack {
-                            Label("保存到「文件」App", systemImage: "folder")
-                            Spacer()
-                            if isWorking { ProgressView() }
-                        }
-                    }
-                    .disabled(isWorking)
-
-                    Button {
-                        Task { await prepareExport(asFile: false) }
-                    } label: {
-                        Label("复制加密备份文本", systemImage: "doc.on.doc")
-                    }
-                    .disabled(isWorking)
-                } footer: {
-                    Text("将包含 \(store.accounts.count) 个账号的登录凭据、备注、自定义顺序及 client_secret。请妥善保管加密口令，忘记口令无法解密。")
-                }
-
-                if let errorMessage = errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
                 }
             }
-            .navigationTitle("导出加密备份")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-            .fileExporter(
-                isPresented: $showFileExporter,
-                document: exportDocument ?? BackupTextDocument(),
-                contentType: .plainText,
-                defaultFilename: defaultFilename
-            ) { result in
-                switch result {
-                case .success:
-                    onCompleted("已导出加密备份文件（含 \(store.accounts.count) 个账号）")
-                    dismiss()
-                case .failure(let err):
-                    errorMessage = "保存文件失败：\(err.localizedDescription)"
-                }
+        }
+        .navigationTitle("导出加密备份")
+        .navigationBarTitleDisplayMode(.inline)
+        .fileExporter(
+            isPresented: $showFileExporter,
+            document: exportDocument ?? BackupTextDocument(),
+            contentType: .plainText,
+            defaultFilename: defaultFilename
+        ) { result in
+            switch result {
+            case .success:
+                onCompleted("已导出加密备份文件（含 \(store.accounts.count) 个账号）")
+                dismiss()
+            case .failure(let err):
+                errorMessage = "保存文件失败：\(err.localizedDescription)"
             }
         }
     }
@@ -191,7 +176,7 @@ private struct ExportBackupSheet: View {
             if asFile {
                 let df = DateFormatter()
                 df.dateFormat = "yyyyMMdd-HHmm"
-                defaultFilename = "AgQuota-Backup-\(df.string(from: Date()))"
+                defaultFilename = "AgQuota-Backup-\(df.string(from: Date())).txt"
                 exportDocument = BackupTextDocument(text: encrypted)
                 showFileExporter = true
             } else {
@@ -206,12 +191,13 @@ private struct ExportBackupSheet: View {
     }
 }
 
-private struct ImportBackupSheet: View {
+private struct ImportBackupView: View {
     @ObservedObject var store: QuotaStore
     let onCompleted: (String) -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var backupText = ""
+    @State private var pickedFileName = ""
     @State private var password = ""
     @State private var replaceExisting = false
     @State private var isWorking = false
@@ -219,98 +205,91 @@ private struct ImportBackupSheet: View {
     @State private var showFileImporter = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("第一步：载入加密备份") {
-                    Button {
-                        showFileImporter = true
-                    } label: {
-                        Label("从「文件」App 选择备份文件", systemImage: "doc.badge.plus")
-                    }
-
-                    Button {
-                        if let clip = UIPasteboard.general.string, !clip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            backupText = clip.trimmingCharacters(in: .whitespacesAndNewlines)
-                            errorMessage = nil
-                        } else {
-                            errorMessage = "剪贴板为空"
-                        }
-                    } label: {
-                        Label("从剪贴板粘贴备份文本", systemImage: "doc.on.clipboard")
-                    }
-
-                    TextEditor(text: $backupText)
-                        .frame(minHeight: 90)
-                        .font(.caption.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+        Form {
+            Section("第一步：载入加密备份") {
+                Button {
+                    showFileImporter = true
+                } label: {
+                    Label("从「文件」App 选择备份文件", systemImage: "doc.badge.plus")
                 }
 
-                Section("第二步：输入口令并恢复") {
-                    SecureField("输入导出时设置的口令", text: $password)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    if !store.accounts.isEmpty {
-                        Picker("恢复模式", selection: $replaceExisting) {
-                            Text("合并到现有列表").tag(false)
-                            Text("完全覆盖（还原备份顺序）").tag(true)
-                        }
-                    }
-
-                    Button {
-                        Task { await runImport() }
-                    } label: {
-                        HStack {
-                            Text("解密并恢复")
-                            Spacer()
-                            if isWorking { ProgressView() }
-                        }
-                    }
-                    .disabled(isWorking || backupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-
-                if let errorMessage = errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
+                if !pickedFileName.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text("已载入文件：\(pickedFileName)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
-            }
-            .navigationTitle("导入加密备份")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-            .fileImporter(
-                isPresented: $showFileImporter,
-                allowedContentTypes: [.plainText, .data],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    guard let url = urls.first else { return }
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer {
-                        if accessed { url.stopAccessingSecurityScopedResource() }
-                    }
-                    do {
-                        backupText = try String(contentsOf: url, encoding: .utf8)
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+                Button {
+                    if let clip = UIPasteboard.general.string, !clip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        backupText = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                        pickedFileName = ""
                         errorMessage = nil
-                    } catch {
-                        errorMessage = "读取文件失败：\(error.localizedDescription)"
+                    } else {
+                        errorMessage = "剪贴板为空"
                     }
-                case .failure(let err):
-                    errorMessage = "选择文件失败：\(err.localizedDescription)"
+                } label: {
+                    Label("从剪贴板粘贴备份文本", systemImage: "doc.on.clipboard")
+                }
+
+                TextEditor(text: $backupText)
+                    .frame(minHeight: 90)
+                    .font(.caption.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+
+            Section("第二步：输入口令并恢复") {
+                SecureField("输入导出时设置的口令", text: $password)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                if !store.accounts.isEmpty {
+                    Picker("恢复模式", selection: $replaceExisting) {
+                        Text("合并到现有列表").tag(false)
+                        Text("完全覆盖（还原备份顺序）").tag(true)
+                    }
+                }
+
+                Button {
+                    Task { await runImport() }
+                } label: {
+                    HStack {
+                        Text("解密并恢复")
+                        Spacer()
+                        if isWorking { ProgressView() }
+                    }
+                }
+                .disabled(isWorking || backupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if let errorMessage = errorMessage {
+                Section {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
                 }
             }
-            .onAppear {
-                replaceExisting = store.accounts.isEmpty
+        }
+        .navigationTitle("导入加密备份")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showFileImporter) {
+            AnyFileDocumentPicker { result in
+                switch result {
+                case .success(let picked):
+                    backupText = picked.content
+                    pickedFileName = picked.filename
+                    errorMessage = nil
+                case .failure(let err):
+                    errorMessage = "读取文件失败：\(err.localizedDescription)"
+                }
             }
+        }
+        .onAppear {
+            replaceExisting = store.accounts.isEmpty
         }
     }
 
@@ -331,5 +310,51 @@ private struct ImportBackupSheet: View {
             errorMessage = error.localizedDescription
         }
         isWorking = false
+    }
+}
+
+private struct PickedBackupFile {
+    let filename: String
+    let content: String
+}
+
+private struct AnyFileDocumentPicker: UIViewControllerRepresentable {
+    let onPick: (Result<PickedBackupFile, Error>) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        // Using UTType.item with asCopy: true allows selecting any file (even without .txt extension)
+        // and hands us a readable temporary copy without security-scope permission issues.
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: (Result<PickedBackupFile, Error>) -> Void
+
+        init(onPick: @escaping (Result<PickedBackupFile, Error>) -> Void) {
+            self.onPick = onPick
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            guard let url = urls.first else { return }
+            do {
+                let data = try Data(contentsOf: url)
+                guard let text = String(data: data, encoding: .utf8) else {
+                    throw BackupError.invalidFormat
+                }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                onPick(.success(PickedBackupFile(filename: url.lastPathComponent, content: trimmed)))
+            } catch {
+                onPick(.failure(error))
+            }
+        }
     }
 }
