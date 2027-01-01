@@ -589,14 +589,12 @@ struct ContentView: View {
 
     private var headerRow: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.accentColor)
-                    .frame(width: 36, height: 36)
-                Image(systemName: "chart.bar.fill")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.white)
-            }
+            Image("BrandIcon")
+                .resizable()
+                .scaledToFill()
+                .frame(width: 36, height: 36)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .shadow(color: .black.opacity(0.08), radius: 2, x: 0, y: 1)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("AgQuota")

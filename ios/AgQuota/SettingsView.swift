@@ -125,7 +125,7 @@ private struct ExportBackupView: View {
                 }
                 .disabled(isWorking)
             } footer: {
-                Text("将包含 \(store.accounts.count) 个账号的登录凭据、备注、家庭组、自定义顺序及 client_secret。请妥善保管加密口令，忘记口令无法解密。")
+                Text("⚠️ 保存文件时，请勿存到「我的 iPad/iPhone → AgQuota」应用专属文件夹（卸载旧版时系统会连带清空该文件夹）。请存到「iCloud 云盘」「下载项」或自建独立文件夹，或直接复制密文存到「备忘录」。")
             }
 
             if let errorMessage = errorMessage {
