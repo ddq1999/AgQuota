@@ -22,11 +22,29 @@ struct StoredCredential: Codable {
     }
 }
 
+enum FamilyRole: String, Codable, CaseIterable, Identifiable {
+    case none = ""
+    case owner = "车主"
+    case member = "成员"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .none: return "无"
+        case .owner: return "车主"
+        case .member: return "成员"
+        }
+    }
+}
+
 struct AccountRecord: Codable, Identifiable {
     let id: String
     var email: String
     var name: String
     var alias: String
+    var groupName: String?
+    var familyRole: String?
     var plan: String
     var needsReauth: Bool
     var quota: QuotaSnapshot?
@@ -41,6 +59,14 @@ struct AccountRecord: Codable, Identifiable {
         if !name.isEmpty { return name }
         if !email.isEmpty { return email }
         return id
+    }
+
+    var trimmedGroupName: String {
+        (groupName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var resolvedRole: FamilyRole {
+        FamilyRole(rawValue: familyRole ?? "") ?? .none
     }
 
     var avatarLetter: String {

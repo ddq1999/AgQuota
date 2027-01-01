@@ -8,6 +8,8 @@ struct AddAccountView: View {
 
     @State private var mode = 0
     @State private var alias = ""
+    @State private var groupName = ""
+    @State private var familyRole: FamilyRole = .none
     @State private var session: OAuthSession?
     @State private var callbackInput = ""
     @State private var jsonInput = ""
@@ -23,8 +25,40 @@ struct AddAccountView: View {
                 }
                 .pickerStyle(.segmented)
 
-                Section("备注名称（可选）") {
-                    TextField("例如：主力号 / 备用号 2", text: $alias)
+                Section("备注与家庭组（可选）") {
+                    TextField("备注名称，例如：主力号 / 备用号 2", text: $alias)
+                    TextField("家庭组名称，例如：家庭组 A / 独享号", text: $groupName)
+
+                    if !store.existingGroupNames.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(store.existingGroupNames, id: \.self) { g in
+                                    Button {
+                                        groupName = g
+                                    } label: {
+                                        Text(g)
+                                            .font(.caption)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 4)
+                                            .background(
+                                                groupName == g ? Color.accentColor.opacity(0.18) : Color.gray.opacity(0.14),
+                                                in: Capsule()
+                                            )
+                                            .foregroundStyle(groupName == g ? Color.accentColor : .primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+
+                    Picker("家庭角色", selection: $familyRole) {
+                        ForEach(FamilyRole.allCases) { role in
+                            Text(role.label).tag(role)
+                        }
+                    }
+                    .pickerStyle(.segmented)
                 }
 
                 if mode == 0 {
@@ -138,7 +172,12 @@ struct AddAccountView: View {
                 session: session,
                 clientSecret: store.clientSecret
             )
-            try await store.addWithCredential(cred, alias: alias)
+            try await store.addWithCredential(
+                cred,
+                alias: alias,
+                groupName: groupName,
+                familyRole: familyRole
+            )
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
@@ -151,7 +190,12 @@ struct AddAccountView: View {
         errorMessage = nil
         do {
             let cred = try GoogleAPIService.parseImportedCredential(jsonInput)
-            try await store.addWithCredential(cred, alias: alias)
+            try await store.addWithCredential(
+                cred,
+                alias: alias,
+                groupName: groupName,
+                familyRole: familyRole
+            )
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

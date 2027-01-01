@@ -35,6 +35,19 @@ final class QuotaStore: ObservableObject {
         !clientSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    var existingGroupNames: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for acc in accounts {
+            let g = acc.trimmedGroupName
+            if !g.isEmpty && !seen.contains(g) {
+                seen.insert(g)
+                result.append(g)
+            }
+        }
+        return result
+    }
+
     private func credentialKey(for id: String) -> String {
         "agquota.cred.\(id)"
     }
@@ -43,7 +56,12 @@ final class QuotaStore: ObservableObject {
         KeychainStore.saveCodable(accounts, account: accountsMetaKey)
     }
 
-    func addWithCredential(_ initialCred: StoredCredential, alias: String) async throws {
+    func addWithCredential(
+        _ initialCred: StoredCredential,
+        alias: String,
+        groupName: String = "",
+        familyRole: FamilyRole = .none
+    ) async throws {
         var cred = initialCred
         var claims = GoogleAPIService.decodeJWTClaims(cred.idToken)
 
@@ -75,10 +93,13 @@ final class QuotaStore: ObservableObject {
         KeychainStore.saveCodable(cred, account: credentialKey(for: id))
 
         let trimmedAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedGroup = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
         if let idx = accounts.firstIndex(where: { $0.id == id }) {
             accounts[idx].email = claims.email.isEmpty ? accounts[idx].email : claims.email
             accounts[idx].name = claims.name.isEmpty ? accounts[idx].name : claims.name
             if !trimmedAlias.isEmpty { accounts[idx].alias = trimmedAlias }
+            if !trimmedGroup.isEmpty { accounts[idx].groupName = trimmedGroup }
+            if familyRole != .none { accounts[idx].familyRole = familyRole.rawValue }
             accounts[idx].needsReauth = false
             accounts[idx].quotaError = ""
             accounts[idx].validationURL = nil
@@ -88,6 +109,8 @@ final class QuotaStore: ObservableObject {
                 email: claims.email,
                 name: claims.name,
                 alias: trimmedAlias,
+                groupName: trimmedGroup.isEmpty ? nil : trimmedGroup,
+                familyRole: familyRole == .none ? nil : familyRole.rawValue,
                 plan: "",
                 needsReauth: false,
                 quota: nil,
@@ -103,6 +126,15 @@ final class QuotaStore: ObservableObject {
     func renameAccount(id: String, alias: String) {
         guard let idx = accounts.firstIndex(where: { $0.id == id }) else { return }
         accounts[idx].alias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        persistAccounts()
+    }
+
+    func updateAccountMeta(id: String, alias: String, groupName: String, role: FamilyRole) {
+        guard let idx = accounts.firstIndex(where: { $0.id == id }) else { return }
+        let trimmedGroup = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        accounts[idx].alias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        accounts[idx].groupName = trimmedGroup.isEmpty ? nil : trimmedGroup
+        accounts[idx].familyRole = role == .none ? nil : role.rawValue
         persistAccounts()
     }
 

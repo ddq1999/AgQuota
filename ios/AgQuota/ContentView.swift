@@ -21,6 +21,13 @@ private enum AccountFilterMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private struct AccountGroupSection: Identifiable {
+    let id: String
+    let title: String
+    let isUngrouped: Bool
+    let accounts: [AccountRecord]
+}
+
 struct ContentView: View {
     @ObservedObject var store: QuotaStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -29,17 +36,30 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var showReorderSheet = false
     @State private var reauthAlias = ""
-    @State private var renameTarget: AccountRecord?
-    @State private var renameDraft = ""
+    @State private var editTarget: AccountRecord?
     @State private var deleteTarget: AccountRecord?
     @State private var searchText = ""
     @State private var sortMode: AccountSortMode = .custom
     @State private var filterMode: AccountFilterMode = .all
+    @State private var selectedGroupFilter: String = "" // "" = all, "__UNGROUPED__" = ungrouped, else groupName
+    @State private var groupByFamily = true
+    @State private var collapsedGroups: Set<String> = []
     @State private var draggingAccountID: String?
+
+    private static let ungroupedKey = "__UNGROUPED__"
+
+    private var hasAnyGroup: Bool {
+        !store.existingGroupNames.isEmpty
+    }
+
+    private var isShowingGroupedSections: Bool {
+        groupByFamily && hasAnyGroup && selectedGroupFilter.isEmpty
+    }
 
     private var canDirectDragReorder: Bool {
         sortMode == .custom
             && filterMode == .all
+            && selectedGroupFilter.isEmpty
             && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && store.accounts.count >= 2
     }
@@ -59,11 +79,22 @@ struct ContentView: View {
             case .reauth:
                 if !acc.needsReauth && acc.quotaError.isEmpty { return false }
             }
+
+            if !selectedGroupFilter.isEmpty {
+                if selectedGroupFilter == Self.ungroupedKey {
+                    if !acc.trimmedGroupName.isEmpty { return false }
+                } else if acc.trimmedGroupName != selectedGroupFilter {
+                    return false
+                }
+            }
+
             if q.isEmpty { return true }
             return acc.displayName.lowercased().contains(q)
                 || acc.email.lowercased().contains(q)
                 || acc.alias.lowercased().contains(q)
                 || acc.plan.lowercased().contains(q)
+                || acc.trimmedGroupName.lowercased().contains(q)
+                || acc.resolvedRole.rawValue.lowercased().contains(q)
         }
 
         switch sortMode {
@@ -76,6 +107,43 @@ struct ContentView: View {
         case .needsAttention:
             return base.sorted { attentionScore($0) > attentionScore($1) }
         }
+    }
+
+    private var groupedSections: [AccountGroupSection] {
+        var order: [String] = []
+        var map: [String: [AccountRecord]] = [:]
+        var ungrouped: [AccountRecord] = []
+
+        for acc in filteredAccounts {
+            let g = acc.trimmedGroupName
+            if g.isEmpty {
+                ungrouped.append(acc)
+            } else {
+                if map[g] == nil {
+                    order.append(g)
+                    map[g] = []
+                }
+                map[g]?.append(acc)
+            }
+        }
+
+        var sections = order.map { name in
+            AccountGroupSection(
+                id: name,
+                title: name,
+                isUngrouped: false,
+                accounts: map[name] ?? []
+            )
+        }
+        if !ungrouped.isEmpty {
+            sections.append(AccountGroupSection(
+                id: Self.ungroupedKey,
+                title: "未分组",
+                isUngrouped: true,
+                accounts: ungrouped
+            ))
+        }
+        return sections
     }
 
     private var reauthCount: Int {
@@ -129,18 +197,8 @@ struct ContentView: View {
                 sortMode = .custom
             }
         }
-        .alert("修改备注名称", isPresented: Binding(
-            get: { renameTarget != nil },
-            set: { if !$0 { renameTarget = nil } }
-        )) {
-            TextField("例如：主力号", text: $renameDraft)
-            Button("取消", role: .cancel) { renameTarget = nil }
-            Button("保存") {
-                if let target = renameTarget {
-                    store.renameAccount(id: target.id, alias: renameDraft)
-                }
-                renameTarget = nil
-            }
+        .sheet(item: $editTarget) { target in
+            EditAccountMetaView(store: store, account: target)
         }
         .alert("删除此账号？", isPresented: Binding(
             get: { deleteTarget != nil },
@@ -159,6 +217,11 @@ struct ContentView: View {
         .task {
             if !store.accounts.isEmpty {
                 await store.refreshAll()
+            }
+        }
+        .onChange(of: store.existingGroupNames) { names in
+            if !selectedGroupFilter.isEmpty && selectedGroupFilter != Self.ungroupedKey && !names.contains(selectedGroupFilter) {
+                selectedGroupFilter = ""
             }
         }
     }
@@ -195,7 +258,7 @@ struct ContentView: View {
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
             }
 
-            if store.accounts.count >= 2 {
+            if store.accounts.count >= 2 || hasAnyGroup {
                 controlsBar
             }
 
@@ -208,19 +271,14 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 28)
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-            } else if useTwoColumns {
-                let columns = [GridItem(.flexible(), spacing: 12, alignment: .top), GridItem(.flexible(), spacing: 12, alignment: .top)]
-                LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(filteredAccounts) { account in
-                        draggableAccountCard(account)
+            } else if isShowingGroupedSections {
+                VStack(spacing: 16) {
+                    ForEach(groupedSections) { section in
+                        groupSectionView(section)
                     }
                 }
             } else {
-                VStack(spacing: 12) {
-                    ForEach(filteredAccounts) { account in
-                        draggableAccountCard(account)
-                    }
-                }
+                accountsCollection(filteredAccounts, showGroupBadge: true)
             }
 
             Divider()
@@ -233,13 +291,81 @@ struct ContentView: View {
         .shadow(color: .black.opacity(0.06), radius: 14, x: 0, y: 4)
     }
 
+    @ViewBuilder
+    private func groupSectionView(_ section: AccountGroupSection) -> some View {
+        let isCollapsed = collapsedGroups.contains(section.id)
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    if isCollapsed {
+                        collapsedGroups.remove(section.id)
+                    } else {
+                        collapsedGroups.insert(section.id)
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: section.isUngrouped ? "person.crop.circle" : "person.2.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(section.isUngrouped ? Color.secondary : Color.indigo)
+
+                    Text(section.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+
+                    Text("\(section.accounts.count)")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(
+                            (section.isUngrouped ? Color.gray : Color.indigo).opacity(0.14),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(section.isUngrouped ? Color.secondary : Color.indigo)
+
+                    Spacer()
+
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+
+            if !isCollapsed {
+                accountsCollection(section.accounts, showGroupBadge: false)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func accountsCollection(_ list: [AccountRecord], showGroupBadge: Bool) -> some View {
+        if useTwoColumns && list.count > 1 {
+            let columns = [GridItem(.flexible(), spacing: 12, alignment: .top), GridItem(.flexible(), spacing: 12, alignment: .top)]
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(list) { account in
+                    draggableAccountCard(account, showGroupBadge: showGroupBadge)
+                }
+            }
+        } else {
+            VStack(spacing: 12) {
+                ForEach(list) { account in
+                    draggableAccountCard(account, showGroupBadge: showGroupBadge)
+                }
+            }
+        }
+    }
+
     private var controlsBar: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("搜索备注、邮箱或套餐...", text: $searchText)
+                TextField("搜索备注、邮箱、家庭组或套餐...", text: $searchText)
                     .font(.footnote)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -308,25 +434,78 @@ struct ContentView: View {
                         .foregroundStyle(.primary)
                 }
 
-                Button {
-                    showReorderSheet = true
-                } label: {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                        .foregroundStyle(.primary)
+                if store.accounts.count >= 2 {
+                    Button {
+                        showReorderSheet = true
+                    } label: {
+                        Image(systemName: "line.3.horizontal")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                            .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("拖动排序")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("拖动排序")
+            }
+
+            if hasAnyGroup {
+                HStack(spacing: 6) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            groupFilterChip(title: "全部组", value: "")
+                            ForEach(store.existingGroupNames, id: \.self) { g in
+                                groupFilterChip(title: g, value: g)
+                            }
+                            if store.accounts.contains(where: { $0.trimmedGroupName.isEmpty }) {
+                                groupFilterChip(title: "未分组", value: Self.ungroupedKey)
+                            }
+                        }
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            groupByFamily.toggle()
+                        }
+                    } label: {
+                        Label("分区", systemImage: "rectangle.3.group")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(
+                                groupByFamily ? Color.indigo.opacity(0.16) : Color(uiColor: .secondarySystemGroupedBackground),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(groupByFamily ? Color.indigo : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }
 
+    private func groupFilterChip(title: String, value: String) -> some View {
+        let active = selectedGroupFilter == value
+        return Button {
+            selectedGroupFilter = value
+        } label: {
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(
+                    active ? Color.indigo.opacity(0.16) : Color(uiColor: .secondarySystemGroupedBackground),
+                    in: Capsule()
+                )
+                .foregroundStyle(active ? Color.indigo : .secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
     @ViewBuilder
-    private func draggableAccountCard(_ account: AccountRecord) -> some View {
-        let card = accountCard(account)
+    private func draggableAccountCard(_ account: AccountRecord, showGroupBadge: Bool) -> some View {
+        let card = accountCard(account, showGroupBadge: showGroupBadge)
         if canDirectDragReorder {
             card
                 .opacity(draggingAccountID == account.id ? 0.55 : 1.0)
@@ -347,17 +526,17 @@ struct ContentView: View {
         }
     }
 
-    private func accountCard(_ account: AccountRecord) -> some View {
+    private func accountCard(_ account: AccountRecord, showGroupBadge: Bool) -> some View {
         AccountQuotaCard(
             account: account,
             isBusy: store.isRefreshing,
             canReorder: store.accounts.count >= 2,
+            showGroupBadge: showGroupBadge,
             onRefresh: {
                 Task { await store.refreshAccount(id: account.id) }
             },
-            onRename: {
-                renameDraft = account.alias
-                renameTarget = account
+            onEditMeta: {
+                editTarget = account
             },
             onReauth: {
                 reauthAlias = account.alias
@@ -431,6 +610,9 @@ struct ContentView: View {
         if store.accounts.isEmpty {
             return "尚未添加账号"
         }
+        if hasAnyGroup {
+            return "已添加 \(store.accounts.count) 个账号 · \(store.existingGroupNames.count) 个分组"
+        }
         return "已添加 \(store.accounts.count) 个账号"
     }
 
@@ -441,7 +623,7 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
             Text("还没有添加反重力账号")
                 .font(.headline)
-            Text("点左下角「+ 添加账号」，通过 Google 登录或粘贴 Token JSON 即可直接查看 Gemini / Claude 剩余额度，支持无限添加多个账号。")
+            Text("点左下角「+ 添加账号」，通过 Google 登录或粘贴 Token JSON 即可直接查看 Gemini / Claude 剩余额度，支持无限添加与家庭组分组管理。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -469,6 +651,108 @@ struct ContentView: View {
             Text(canDirectDragReorder ? "长按卡片或点 ≡ 可上下拖动排序" : "下拉页面可刷新全部额度")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct EditAccountMetaView: View {
+    @ObservedObject var store: QuotaStore
+    let account: AccountRecord
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var alias = ""
+    @State private var groupName = ""
+    @State private var role: FamilyRole = .none
+
+    private var suggestedGroups: [String] {
+        var list = store.existingGroupNames
+        for preset in ["家庭组 1", "家庭组 2", "独享号"] where !list.contains(preset) {
+            list.append(preset)
+        }
+        return list
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("账号信息") {
+                    LabeledContent("邮箱", value: account.email.isEmpty ? account.id : account.email)
+                    TextField("备注名称（留空则显示原昵称）", text: $alias)
+                }
+
+                Section {
+                    HStack {
+                        TextField("例如：家庭组 A / 独享号", text: $groupName)
+                        if !groupName.isEmpty {
+                            Button {
+                                groupName = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(suggestedGroups, id: \.self) { g in
+                                Button {
+                                    groupName = g
+                                } label: {
+                                    Text(g)
+                                        .font(.caption)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(
+                                            groupName == g ? Color.indigo.opacity(0.18) : Color.gray.opacity(0.14),
+                                            in: Capsule()
+                                        )
+                                        .foregroundStyle(groupName == g ? Color.indigo : .primary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("所属家庭组 / 分组")
+                } footer: {
+                    Text("相同分组名的账号会自动归在同一个家庭组分区下，并随加密备份保存。")
+                }
+
+                Section("家庭角色标记（可选）") {
+                    Picker("角色", selection: $role) {
+                        ForEach(FamilyRole.allCases) { r in
+                            Text(r.label).tag(r)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+            .navigationTitle("备注与家庭组")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        store.updateAccountMeta(
+                            id: account.id,
+                            alias: alias,
+                            groupName: groupName,
+                            role: role
+                        )
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                alias = account.alias
+                groupName = account.trimmedGroupName
+                role = account.resolvedRole
+            }
         }
     }
 }
@@ -516,7 +800,7 @@ private struct ReorderAccountsView: View {
                                 )
 
                             VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
+                                HStack(spacing: 5) {
                                     Text(account.displayName)
                                         .font(.subheadline.weight(.medium))
                                         .lineLimit(1)
@@ -527,6 +811,25 @@ private struct ReorderAccountsView: View {
                                             .padding(.vertical, 1)
                                             .background(Color.gray.opacity(0.14), in: Capsule())
                                             .foregroundStyle(.secondary)
+                                    }
+                                    if !account.trimmedGroupName.isEmpty {
+                                        Text(account.trimmedGroupName)
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(Color.indigo.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(.indigo)
+                                    }
+                                    if account.resolvedRole != .none {
+                                        Text(account.resolvedRole.rawValue)
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(
+                                                (account.resolvedRole == .owner ? Color.orange : Color.teal).opacity(0.15),
+                                                in: Capsule()
+                                            )
+                                            .foregroundStyle(account.resolvedRole == .owner ? .orange : .teal)
                                     }
                                 }
                                 if !account.email.isEmpty && account.email != account.displayName {
@@ -566,8 +869,9 @@ private struct AccountQuotaCard: View {
     let account: AccountRecord
     let isBusy: Bool
     let canReorder: Bool
+    let showGroupBadge: Bool
     let onRefresh: () -> Void
-    let onRename: () -> Void
+    let onEditMeta: () -> Void
     let onReauth: () -> Void
     let onReorder: () -> Void
     let onDelete: () -> Void
@@ -585,7 +889,7 @@ private struct AccountQuotaCard: View {
                     )
 
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Text(account.displayName)
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
@@ -597,6 +901,28 @@ private struct AccountQuotaCard: View {
                                 .padding(.vertical, 2)
                                 .background(Color.gray.opacity(0.14), in: Capsule())
                                 .foregroundStyle(.secondary)
+                        }
+
+                        if account.resolvedRole != .none {
+                            Text(account.resolvedRole.rawValue)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    (account.resolvedRole == .owner ? Color.orange : Color.teal).opacity(0.16),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(account.resolvedRole == .owner ? .orange : .teal)
+                        }
+
+                        if showGroupBadge && !account.trimmedGroupName.isEmpty {
+                            Text(account.trimmedGroupName)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.indigo.opacity(0.14), in: Capsule())
+                                .foregroundStyle(.indigo)
+                                .lineLimit(1)
                         }
                     }
 
@@ -622,9 +948,9 @@ private struct AccountQuotaCard: View {
                             Label("刷新此账号", systemImage: "arrow.clockwise")
                         }
                         Button {
-                            onRename()
+                            onEditMeta()
                         } label: {
-                            Label("修改备注", systemImage: "pencil")
+                            Label("备注与家庭组", systemImage: "person.2")
                         }
                         if canReorder {
                             Button {
