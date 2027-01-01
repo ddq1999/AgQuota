@@ -199,12 +199,17 @@ private struct ImportBackupView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var backupText = ""
-    @State private var pickedFileName = ""
+    @State private var loadedSourceLabel = ""
+    @State private var showManualInput = false
     @State private var password = ""
     @State private var replaceExisting = false
     @State private var isWorking = false
     @State private var errorMessage: String?
     @State private var showFileImporter = false
+
+    private var hasBackupLoaded: Bool {
+        !backupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
         Form {
@@ -215,20 +220,12 @@ private struct ImportBackupView: View {
                     Label("从「文件」App 选择备份文件", systemImage: "doc.badge.plus")
                 }
 
-                if !pickedFileName.isEmpty {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                        Text("已载入文件：\(pickedFileName)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
                 Button {
                     if let clip = UIPasteboard.general.string, !clip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        backupText = clip.trimmingCharacters(in: .whitespacesAndNewlines)
-                        pickedFileName = ""
+                        let cleaned = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                        backupText = cleaned
+                        loadedSourceLabel = "剪贴板备份（\(cleaned.count) 字符）"
+                        showManualInput = false
                         errorMessage = nil
                     } else {
                         errorMessage = "剪贴板为空"
@@ -237,11 +234,43 @@ private struct ImportBackupView: View {
                     Label("从剪贴板粘贴备份文本", systemImage: "doc.on.clipboard")
                 }
 
-                TextEditor(text: $backupText)
-                    .frame(minHeight: 90)
-                    .font(.caption.monospaced())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                if hasBackupLoaded && !showManualInput {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text(loadedSourceLabel.isEmpty ? "已载入备份数据" : loadedSourceLabel)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button {
+                            backupText = ""
+                            loadedSourceLabel = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                if showManualInput {
+                    TextEditor(text: $backupText)
+                        .frame(minHeight: 80)
+                        .font(.caption.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } else if !hasBackupLoaded {
+                    Button {
+                        showManualInput = true
+                    } label: {
+                        Text("手动输入 / 粘贴密文")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
 
             Section("第二步：输入口令并恢复") {
@@ -265,7 +294,7 @@ private struct ImportBackupView: View {
                         if isWorking { ProgressView() }
                     }
                 }
-                .disabled(isWorking || backupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(isWorking || !hasBackupLoaded || password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
             if let errorMessage = errorMessage {
@@ -284,7 +313,8 @@ private struct ImportBackupView: View {
                 switch result {
                 case .success(let picked):
                     backupText = picked.content
-                    pickedFileName = picked.filename
+                    loadedSourceLabel = picked.filename
+                    showManualInput = false
                     errorMessage = nil
                 case .failure(let err):
                     errorMessage = "读取文件失败：\(err.localizedDescription)"
