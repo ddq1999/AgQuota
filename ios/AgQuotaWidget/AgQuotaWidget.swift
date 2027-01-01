@@ -55,6 +55,7 @@ struct AgQuotaProvider: TimelineProvider {
 
 struct AgQuotaWidgetEntryView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var renderingMode
     let entry: AgQuotaEntry
 
     private var accounts: [WidgetAccountSnapshot] {
@@ -267,7 +268,14 @@ struct AgQuotaWidgetEntryView: View {
         }
         .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+            Color.primary.opacity(renderingMode == .fullColor ? 0.06 : 0.08),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(0.07), lineWidth: 0.5)
+        )
     }
 
     private func wideAccountCard(_ account: WidgetAccountSnapshot) -> some View {
@@ -325,7 +333,14 @@ struct AgQuotaWidgetEntryView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+            Color.primary.opacity(renderingMode == .fullColor ? 0.06 : 0.08),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(0.07), lineWidth: 0.5)
+        )
     }
 
     private func compactBarRow(window: WidgetQuotaWindow) -> some View {
@@ -336,10 +351,11 @@ struct AgQuotaWidgetEntryView: View {
                 .fixedSize()
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.gray.opacity(0.22))
+                    Capsule().fill(Color.primary.opacity(0.14))
                     Capsule()
                         .fill(barColor(for: window.remaining))
                         .frame(width: max(0, min(1, window.remaining)) * geo.size.width)
+                        .widgetAccentable()
                 }
             }
             .frame(height: 5)
@@ -377,10 +393,13 @@ private extension View {
     @ViewBuilder
     func widgetBackgroundCompatible() -> some View {
         if #available(iOSApplicationExtension 17.0, iOS 17.0, *) {
-            self.containerBackground(Color(uiColor: .systemBackground), for: .widget)
+            self.containerBackground(for: .widget) {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+            }
         } else {
             self.padding(12)
-                .background(Color(uiColor: .systemBackground))
+                .background(.ultraThinMaterial)
         }
     }
 }
