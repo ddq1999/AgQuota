@@ -16,6 +16,10 @@ targets:
     platform: iOS
     sources:
       - path: AgQuota
+      - path: Shared
+    dependencies:
+      - target: AgQuotaWidget
+        embed: true
     settings:
       base:
         INFOPLIST_FILE: AgQuota/Info.plist
@@ -29,3 +33,24 @@ targets:
         CODE_SIGN_IDENTITY: ""
     scheme:
       testTargets: []
+
+  AgQuotaWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: AgQuotaWidget
+      - path: Shared
+    settings:
+      base:
+        INFOPLIST_FILE: AgQuotaWidget/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.ddq1999.agquota.widget
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+        SUPPORTS_MACCATALYST: false
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""

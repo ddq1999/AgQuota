@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import WidgetKit
 
 @MainActor
 final class QuotaStore: ObservableObject {
@@ -28,6 +29,7 @@ final class QuotaStore: ObservableObject {
 
         if let loaded: [AccountRecord] = KeychainStore.readCodable([AccountRecord].self, account: accountsMetaKey) {
             self.accounts = loaded
+            syncWidgetSnapshot()
         }
     }
 
@@ -54,6 +56,33 @@ final class QuotaStore: ObservableObject {
 
     private func persistAccounts() {
         KeychainStore.saveCodable(accounts, account: accountsMetaKey)
+        syncWidgetSnapshot()
+    }
+
+    private func syncWidgetSnapshot() {
+        let widgetAccounts = accounts.map { acc in
+            WidgetAccountSnapshot(
+                id: acc.id,
+                displayName: acc.displayName,
+                avatarLetter: acc.avatarLetter,
+                plan: acc.plan,
+                groupName: acc.trimmedGroupName,
+                familyRole: acc.resolvedRole.rawValue,
+                groups: (acc.quota?.groups ?? []).map { g in
+                    WidgetQuotaGroup(
+                        id: g.id,
+                        label: g.label,
+                        windows: g.windows.map { w in
+                            WidgetQuotaWindow(kind: w.kind, remaining: w.remaining, resetAt: w.resetAt)
+                        }
+                    )
+                },
+                fetchedAt: acc.quota?.fetchedAt,
+                hasError: acc.needsReauth || !acc.quotaError.isEmpty
+            )
+        }
+        WidgetBridge.saveSnapshot(WidgetBundleSnapshot(updatedAt: Date(), accounts: widgetAccounts))
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     func addWithCredential(
