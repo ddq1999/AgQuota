@@ -17,12 +17,14 @@ struct AgQuotaProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<AgQuotaEntry>) -> Void) {
-        let now = Date()
-        let snap = WidgetBridge.loadSnapshot()
-        let entry = AgQuotaEntry(date: now, snapshot: snap)
-        // Refresh countdown labels every 15 minutes; main app also pushes instant reloads on refresh.
-        let nextUpdate = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
-        completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
+        Task {
+            let snap = await WidgetQuotaFetcher.refreshIfNeeded(minInterval: 15 * 60)
+            let now = Date()
+            let entry = AgQuotaEntry(date: now, snapshot: snap)
+            // Schedule next automatic background refresh in ~25 minutes (within iOS WidgetKit budget).
+            let nextUpdate = Calendar.current.date(byAdding: .minute, value: 25, to: now) ?? now.addingTimeInterval(1500)
+            completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
+        }
     }
 
     private static func sampleSnapshot() -> WidgetBundleSnapshot {

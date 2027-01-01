@@ -42,12 +42,26 @@ struct WidgetAccountSnapshot: Codable, Identifiable {
 struct WidgetBundleSnapshot: Codable {
     let updatedAt: Date
     let accounts: [WidgetAccountSnapshot]
+    var autoRefreshEnabled: Bool?
+}
+
+struct WidgetCredentialRecord: Codable {
+    var accessToken: String
+    var refreshToken: String
+    var expiry: Date?
+}
+
+struct WidgetAuthBundle: Codable {
+    let clientSecret: String
+    var credentials: [String: WidgetCredentialRecord]
+    let autoRefreshEnabled: Bool
 }
 
 enum WidgetBridge {
     private static let fileName = "agquota_widget_snapshot.json"
     private static let keychainService = "com.ddq1999.agquota.widget"
     private static let keychainAccount = "snapshot_v1"
+    private static let authKeychainAccount = "auth_bundle_v1"
 
     /// Auto-discovers entitlements embedded by signing tools (e.g. 全能签) so the
     /// main app and widget extension always agree on the same shared container
@@ -163,5 +177,44 @@ enum WidgetBridge {
             }
         }
         return nil
+    }
+
+    /// Auth tokens for background widget refresh are stored ONLY in iOS Shared Keychain
+    /// (never written to plaintext App Group files).
+    static func saveAuthBundle(_ bundle: WidgetAuthBundle) {
+        guard let accessGroup = resolvedSharedKeychainGroup() else { return }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(bundle) else { return }
+
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: authKeychainAccount,
+            kSecAttrAccessGroup as String: accessGroup
+        ]
+        SecItemDelete(query as CFDictionary)
+        var attrs = query
+        attrs[kSecValueData as String] = data
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(attrs as CFDictionary, nil)
+    }
+
+    static func loadAuthBundle() -> WidgetAuthBundle? {
+        guard let accessGroup = resolvedSharedKeychainGroup() else { return nil }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: authKeychainAccount,
+            kSecAttrAccessGroup as String: accessGroup,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(WidgetAuthBundle.self, from: data)
     }
 }

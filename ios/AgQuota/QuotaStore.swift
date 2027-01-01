@@ -11,13 +11,27 @@ final class QuotaStore: ObservableObject {
     @Published var clientSecret: String {
         didSet {
             KeychainStore.saveString(clientSecret.trimmingCharacters(in: .whitespacesAndNewlines), account: secretKey)
+            syncWidgetAuthBundle()
+        }
+    }
+    @Published var widgetAutoRefresh: Bool {
+        didSet {
+            UserDefaults.standard.set(widgetAutoRefresh, forKey: widgetAutoRefreshKey)
+            syncWidgetSnapshot()
         }
     }
 
     private let accountsMetaKey = "agquota.accounts.meta"
     private let secretKey = "agquota.oauth.clientSecret"
+    private let widgetAutoRefreshKey = "agquota.widget.autoRefresh"
 
     init() {
+        if UserDefaults.standard.object(forKey: widgetAutoRefreshKey) == nil {
+            self.widgetAutoRefresh = true
+        } else {
+            self.widgetAutoRefresh = UserDefaults.standard.bool(forKey: widgetAutoRefreshKey)
+        }
+
         let savedSecret = KeychainStore.readString(account: secretKey) ?? ""
         if !savedSecret.isEmpty {
             self.clientSecret = savedSecret
@@ -81,8 +95,33 @@ final class QuotaStore: ObservableObject {
                 hasError: acc.needsReauth || !acc.quotaError.isEmpty
             )
         }
-        WidgetBridge.saveSnapshot(WidgetBundleSnapshot(updatedAt: Date(), accounts: widgetAccounts))
+        WidgetBridge.saveSnapshot(WidgetBundleSnapshot(
+            updatedAt: Date(),
+            accounts: widgetAccounts,
+            autoRefreshEnabled: widgetAutoRefresh
+        ))
+        syncWidgetAuthBundle()
         WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    private func syncWidgetAuthBundle() {
+        var creds: [String: WidgetCredentialRecord] = [:]
+        if widgetAutoRefresh {
+            for acc in accounts.prefix(8) {
+                if let cred: StoredCredential = KeychainStore.readCodable(StoredCredential.self, account: credentialKey(for: acc.id)) {
+                    creds[acc.id] = WidgetCredentialRecord(
+                        accessToken: cred.accessToken,
+                        refreshToken: cred.refreshToken,
+                        expiry: cred.expiry
+                    )
+                }
+            }
+        }
+        WidgetBridge.saveAuthBundle(WidgetAuthBundle(
+            clientSecret: widgetAutoRefresh ? clientSecret.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            credentials: creds,
+            autoRefreshEnabled: widgetAutoRefresh
+        ))
     }
 
     func addWithCredential(

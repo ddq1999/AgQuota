@@ -18,6 +18,14 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Toggle("桌面小组件定时自动刷新", isOn: $store.widgetAutoRefresh)
+                } header: {
+                    Text("桌面小组件")
+                } footer: {
+                    Text("开启后，小组件会按系统调度约每 25 分钟在后台自动拉取前 8 个账号的最新额度（凭据仅存在本机共享钥匙串；实际频率受 iOS/iPadOS 省电策略控制）。")
+                }
+
+                Section {
                     NavigationLink {
                         ExportBackupView(store: store) { msg in
                             statusBanner = msg
